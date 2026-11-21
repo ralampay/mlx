@@ -79,6 +79,9 @@ detector, and `examples/` gives you a runnable Python entrypoint.
 
 ## Step 3: Add the files
 
+The [code walkthrough](#code-walkthrough) explains the numbered inline markers
+in these files, from input validation through session cleanup.
+
 Create **every file below**, relative to the project directory you just created.
 Do not run the Python file contents individually in the terminal. Save them in the
 named files first. The `__init__.py` files make the directories Python packages.
@@ -138,6 +141,7 @@ where = ["src"]
 from dataclasses import dataclass
 import math
 
+# [K01] Validate immutable detector observations before changing tracker state.
 @dataclass(frozen=True)
 class Observation:
     box: tuple[float, float, float, float]
@@ -176,6 +180,7 @@ from mlx.modes.object_detection.tracking import (
 )
 from custom_tracking.components.observations import Observation
 
+# [K02] Translate MLX detections into component-owned observations.
 def observations(detections):
     return tuple(Observation(d.bounding_box.as_xyxy(), d.confidence,
                              d.class_id, d.label) for d in detections)
@@ -205,6 +210,7 @@ def frame_result(index, snapshots):
 ```python
 import numpy as np
 
+# [K03] Represent box geometry and velocity as an eight-value Kalman state.
 class BoxFilter:
     """State: cx, cy, width, height and their four velocities; dt=1."""
     def __init__(self, box):
@@ -221,6 +227,7 @@ class BoxFilter:
         x1, y1, x2, y2 = box
         return np.array([(x1+x2)/2, (y1+y2)/2, x2-x1, y2-y1])
 
+    # [K04] Predict one frame before association; correct only after a match.
     def predict(self):
         self.x = self.f @ self.x
         self.p = self.f @ self.p @ self.f.T + self.q
@@ -260,6 +267,7 @@ def iou(a, b):
     union = (a[2]-a[0])*(a[3]-a[1]) + (b[2]-b[0])*(b[3]-b[1]) - intersection
     return intersection / union if union > 0 else 0.
 
+# [K05] Keep motion replaceable and lifecycle state local to each track.
 class MotionFilter(Protocol):
     def predict(self) -> tuple[float, float, float, float]: ...
     def update(self, box) -> tuple[float, float, float, float]: ...
@@ -298,6 +306,7 @@ class KalmanTracker:
         for track in self.tracks:
             track.observation = replace(track.observation, box=track.filter.predict())
             track.missing += 1
+        # [K06] Match predicted boxes with same-class detections above the IoU gate.
         n, m = len(self.tracks), len(detections)
         matches = []
         if n and m:
@@ -313,6 +322,7 @@ class KalmanTracker:
                         cost[i, j] = 1 - overlap
             rows, cols = linear_sum_assignment(cost)
             matches = [(i, j) for i, j in zip(rows, cols) if j < m and cost[i, j] < penalty]
+        # [K07] Correct matches, expire missing tracks, and allocate IDs for new detections.
         used = set()
         matched_tracks = set()
         for i, j in matches:
@@ -348,6 +358,7 @@ from custom_tracking.components.kalman_tracker import KalmanTracker
 from custom_tracking.components.kalman import BoxFilter
 from custom_tracking.mlx_plugins.boundary import observations, frame_result, validate_index
 
+# [K08] Expose the MLX keyword contract while delegating algorithm state to the core.
 class KalmanIoUTracker:
     def __init__(self, *, iou_threshold=0.3, max_age=30, min_hits=3,
                  filter_factory=BoxFilter):
@@ -403,6 +414,7 @@ def make_tracker(**options):
 def detection(class_id=0):
     return TrackingDetection(BoundingBox(4, 4, 20, 24), 0.9, class_id, "object")
 
+# [K09] Exercise identity continuity, confirmation, loss, expiry, and reset.
 def test_identity_confirmation_loss_expiry_and_reset():
     command = RunTrackByDetectionCommand(algorithm=make_tracker())
     frame = np.zeros((32, 32, 3), dtype=np.uint8)
@@ -529,6 +541,7 @@ algorithm = CreateTrackingAlgorithm(
     tracker="custom_tracking.mlx_plugins.kalman:KalmanIoUTracker",
     config_path=str(Path(__file__).resolve().parents[1] / "configs/kalman.json"),
 ).execute()
+# [K10] Let the command own frame indexing and reset it after the example.
 command = RunTrackByDetectionCommand(algorithm=algorithm)
 frame = np.zeros((32, 32, 3), dtype=np.uint8)
 try:
@@ -554,6 +567,7 @@ finally:
 from mlx.modes.object_detection.tracking import RunTrackingVideo
 from custom_tracking.mlx_plugins.kalman import KalmanIoUTracker
 
+# [K11] Create fresh tracking state for each benchmark sequence.
 def make_session_factory():
     def create_session(request, **collaborators):
         algorithm = KalmanIoUTracker(iou_threshold=0.3, max_age=30, min_hits=3)
@@ -696,6 +710,118 @@ so pass them from Python rather than trying to encode callables in JSON.
 If launching from a different directory, use absolute paths for `--tracker-config`, the
 video, checkpoint, and output. Paths inside JSON are also relative to the process working
 directory. Your Python class remains importable because you installed the package.
+
+## Code walkthrough
+ Read these sections alongside the complete files in Step 3. Each heading has a matching
+inline comment marker (for example, `# [K01]`) in the code above; search for that marker
+to find the implementation without relying on line numbers. The markers are ordinary
+Python comments and can stay in your copied project. Packaging and JSON configuration
+remain as shown in Step 3; JSON does not support comments.
+
+- [K01: Observation validation](#k01-observation-validation)
+- [K02: MLX value conversion](#k02-mlx-value-conversion)
+- [K03: Filter state and coordinates](#k03-filter-state-and-coordinates)
+- [K04: Prediction and correction](#k04-prediction-and-correction)
+- [K05: Track state and configuration](#k05-track-state-and-configuration)
+- [K06: Class-aware assignment](#k06-class-aware-assignment)
+- [K07: Correction and lifecycle](#k07-correction-and-lifecycle)
+- [K08: Plugin entrypoint and errors](#k08-plugin-entrypoint-and-errors)
+- [K09: Synthetic contract tests](#k09-synthetic-contract-tests)
+- [K10: Per-frame execution](#k10-per-frame-execution)
+- [K11: Independent benchmark sessions](#k11-independent-benchmark-sessions)
+
+### K01: Observation validation
+
+`components/observations.py` defines the internal data contract.
+`Observation.__post_init__` rejects nonfinite coordinates, nonpositive box area, invalid
+confidence, and invalid class IDs. `Snapshot` carries identity and lifecycle values
+without exposing mutable tracker state. Neither type imports MLX or a detector provider.
+
+### K02: MLX value conversion
+
+`mlx_plugins/boundary.py` converts MLX boxes to pixel-space `xyxy` tuples.
+`validate_index` requires consecutive calls starting at 1, so an empty detection frame
+must still advance the tracker. `frame_result` maps snapshots back to MLX: a confirmed
+missing track is `LOST`, an observed confirmed track is `CONFIRMED`, and an unconfirmed
+track is `TENTATIVE`. It preserves confidence, class, label, and last-observed frame;
+the writer decides export eligibility.
+
+### K03: Filter state and coordinates
+
+`components/kalman.py` stores center, size, and their velocities in `x`. `measurement`
+converts `xyxy` to center/size. `f` advances position and size by one velocity step; `h`
+selects the four measured values. `p` represents state uncertainty, `q` process noise,
+and `r` measurement noise. Large initial velocity uncertainty lets observations teach
+motion. `box()` clamps width/height positive and converts back to `xyxy`.
+
+### K04: Prediction and correction
+
+`BoxFilter.predict` applies `F x` and propagates covariance with `F P Fᵀ + Q`. `update`
+compares the matched measurement with the prediction, solves for the Kalman gain, and
+corrects `x`. The Joseph covariance update reduces numerical loss of symmetry. Detector
+confidence remains metadata; it does not scale measurement noise in this example.
+
+### K05: Track state and configuration
+
+`components/kalman_tracker.py` defines the two-method `MotionFilter` protocol and
+injects `filter_factory`, allowing motion to change independently of association. Each
+mutable `Track` owns a filter, identity, latest observation, total hits, consecutive-hit
+streak, and missing-frame count. The constructor validates thresholds and lifecycle
+settings. `reset` removes tracks and restarts the session ID counter.
+
+### K06: Class-aware assignment
+
+`KalmanTracker.update` first predicts every existing track and increments its missing
+count. The assignment matrix has one row per track, detection columns, and dummy
+unmatched columns. Same-class pairs above the IoU threshold cost `1 - IoU`; invalid
+pairs cost more than unmatched choices. The penalty makes Hungarian assignment favor the
+largest valid match count, then the smallest total IoU distance. Empty inputs bypass
+assignment but still age tracks.
+
+### K07: Correction and lifecycle
+
+Matched tracks receive corrected geometry and current detection metadata. A match
+immediately after the preceding frame extends the streak; recovery after a gap starts a
+new streak. Confirmation becomes permanent once `min_hits` consecutive observations are
+reached. Unmatched streaks reset, tracks with `missing > max_age` expire, and unused
+detections create new IDs. The returned tuple contains snapshots of all surviving
+tracks, including temporarily missing ones.
+
+### K08: Plugin entrypoint and errors
+
+`mlx_plugins/kalman.py` forwards constructor options to `KalmanTracker`. `update`
+validates the frame index, converts all detections before calling the core, advances its
+index, and converts snapshots to `TrackingFrameResult`. It translates `ValueError` into
+`MLXUserError` with the original cause. `frame` is accepted for API compatibility but
+unused. `reset` clears both core state and the plugin index. A failed update is not a
+transactional rollback; reset before reuse.
+
+### K09: Synthetic contract tests
+
+`tests/test_plugin.py` uses synthetic boxes and lightweight collaborators to test the
+public plugin contract. The lifecycle test follows an ID from tentative to confirmed,
+then through missing frames and expiry, and verifies that reset restarts IDs.
+Neighboring tests cover class separation, invalid inputs, frame ownership, keyword
+arguments, frame alignment, and independent sessions. These checks establish software
+behavior, not tracking accuracy on a dataset.
+
+### K10: Per-frame execution
+
+`examples/run_observations.py` loads the installed class through
+`CreateTrackingAlgorithm` and the documented JSON options. `RunTrackByDetectionCommand`
+supplies consecutive frame indices while the example supplies normalized detections.
+Three observations exercise confirmation, then an empty update exercises loss. The
+`finally` block resets the command and tracker even if an assertion fails. This path
+needs no detector; the Deep SORT default encoder still needs its runtime dependencies
+and weights.
+
+### K11: Independent benchmark sessions
+
+`examples/session_factory.py` returns a factory that constructs a new plugin and injects
+it into `RunTrackingVideo` for each sequence. This keeps identities and histories
+separate while forwarding workflow collaborators. The Deep SORT factory shares only its
+encoder across sessions; each backend and appearance gallery is new. The Kalman factory
+creates independent filters for every session.
 
 ## How the example works
 

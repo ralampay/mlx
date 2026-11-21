@@ -78,6 +78,9 @@ detector, and `examples/` gives you a runnable Python entrypoint.
 
 ## Step 3: Add the files
 
+The [code walkthrough](#code-walkthrough) explains the numbered inline markers
+in these files, from input validation through session cleanup.
+
 Create **every file below**, relative to the project directory you just created.
 Do not run the Python file contents individually in the terminal. Save them in the
 named files first. The `__init__.py` files make the directories Python packages.
@@ -137,6 +140,7 @@ where = ["src"]
 from dataclasses import dataclass
 import math
 
+# [D01] Validate immutable detector observations before changing tracker state.
 @dataclass(frozen=True)
 class Observation:
     box: tuple[float, float, float, float]
@@ -175,6 +179,7 @@ from mlx.modes.object_detection.tracking import (
 )
 from custom_tracking.components.observations import Observation
 
+# [D02] Translate MLX detections into component-owned observations.
 def observations(detections):
     return tuple(Observation(d.bounding_box.as_xyxy(), d.confidence,
                              d.class_id, d.label) for d in detections)
@@ -207,6 +212,7 @@ import numpy as np
 from deep_sort_realtime.deepsort_tracker import DeepSort
 from custom_tracking.components.observations import Snapshot
 
+# [D03] Load one appearance model on demand and share it across class pools.
 class MobileNetEncoder:
     """One lazily loaded encoder shared by all class-specific trackers."""
     def __init__(self, *, gpu=False, weights=None):
@@ -220,6 +226,7 @@ class MobileNetEncoder:
             )
         return self.model.predict(crops)
 
+# [D04] Configure independent class pools with externally computed appearance features.
 class DeepSortBackend:
     def __init__(self, *, encoder, max_age=30, n_init=3, nn_budget=100,
                  max_cosine_distance=0.2, backend_factory=DeepSort):
@@ -241,6 +248,7 @@ class DeepSortBackend:
         self.next_id = 1
 
     def update(self, index, detections, frame=None):
+        # [D05] Clip boxes to the image and validate appearance features before updating pools.
         crops = []
         prepared = []
         if detections:
@@ -264,6 +272,7 @@ class DeepSortBackend:
                     or embeddings.shape[1] == 0 or not np.isfinite(embeddings).all()
                     or np.any(np.linalg.norm(embeddings, axis=1) == 0)):
                 raise ValueError("Encoder must return one finite nonzero feature vector per crop.")
+        # [D06] Partition association by class and advance absent classes with empty inputs.
         grouped = {}
         for detection, embedding in zip(prepared, embeddings):
             grouped.setdefault(detection.class_id, []).append((detection, embedding))
@@ -282,6 +291,7 @@ class DeepSortBackend:
                 metadata.append(detection)
             tracks = backend.update_tracks(raw, embeds=features, others=metadata)
             for track in tracks:
+                # [D07] Map class-local backend IDs into session-wide MLX identities.
                 key = (class_id, track.track_id)
                 previous = self.previous.get(key)
                 if previous is None:
@@ -310,6 +320,7 @@ from mlx.core.exceptions import MLXUserError
 from custom_tracking.components.deep_sort import DeepSortBackend, MobileNetEncoder
 from custom_tracking.mlx_plugins.boundary import observations, frame_result, validate_index
 
+# [D08] Compose the encoder and backend behind the MLX keyword contract.
 class DeepSortTracker:
     def __init__(self, *, max_age=30, n_init=3, nn_budget=100,
                  max_cosine_distance=0.2, embedder_gpu=False, embedder_weights=None,
@@ -383,6 +394,7 @@ def make_tracker(**options):
 def detection(class_id=0):
     return TrackingDetection(BoundingBox(4, 4, 20, 24), 0.9, class_id, "object")
 
+# [D09] Exercise identity continuity, confirmation, loss, expiry, and reset.
 def test_identity_confirmation_loss_expiry_and_reset():
     command = RunTrackByDetectionCommand(algorithm=make_tracker())
     frame = np.zeros((32, 32, 3), dtype=np.uint8)
@@ -510,6 +522,7 @@ algorithm = CreateTrackingAlgorithm(
     tracker="custom_tracking.mlx_plugins.deep_sort:DeepSortTracker",
     config_path=str(Path(__file__).resolve().parents[1] / "configs/deep_sort.json"),
 ).execute()
+# [D10] Let the command own frame indexing and reset it after the example.
 command = RunTrackByDetectionCommand(algorithm=algorithm)
 frame = np.zeros((32, 32, 3), dtype=np.uint8)
 try:
@@ -536,6 +549,7 @@ from mlx.modes.object_detection.tracking import RunTrackingVideo
 from custom_tracking.components.deep_sort import MobileNetEncoder
 from custom_tracking.mlx_plugins.deep_sort import DeepSortTracker
 
+# [D11] Create fresh tracking state for each benchmark sequence.
 def make_session_factory():
     # Shared weights, but fresh identities and appearance history per sequence.
     encoder = MobileNetEncoder(gpu=False)
@@ -681,6 +695,120 @@ so pass them from Python rather than trying to encode callables in JSON.
 If launching from a different directory, use absolute paths for `--tracker-config`, the
 video, checkpoint, and output. Paths inside JSON are also relative to the process working
 directory. Your Python class remains importable because you installed the package.
+
+## Code walkthrough
+ Read these sections alongside the complete files in Step 3. Each heading has a matching
+inline comment marker (for example, `# [D01]`) in the code above; search for that marker
+to find the implementation without relying on line numbers. The markers are ordinary
+Python comments and can stay in your copied project. Packaging and JSON configuration
+remain as shown in Step 3; JSON does not support comments.
+
+- [D01: Observation validation](#d01-observation-validation)
+- [D02: MLX value conversion](#d02-mlx-value-conversion)
+- [D03: Lazy appearance encoder](#d03-lazy-appearance-encoder)
+- [D04: Backend configuration and reset](#d04-backend-configuration-and-reset)
+- [D05: Crops and feature validation](#d05-crops-and-feature-validation)
+- [D06: Class pools and backend updates](#d06-class-pools-and-backend-updates)
+- [D07: Identity and snapshot mapping](#d07-identity-and-snapshot-mapping)
+- [D08: Plugin entrypoint and errors](#d08-plugin-entrypoint-and-errors)
+- [D09: Synthetic contract tests](#d09-synthetic-contract-tests)
+- [D10: Per-frame execution](#d10-per-frame-execution)
+- [D11: Independent benchmark sessions](#d11-independent-benchmark-sessions)
+
+### D01: Observation validation
+
+`components/observations.py` defines the internal data contract.
+`Observation.__post_init__` rejects nonfinite coordinates, nonpositive box area, invalid
+confidence, and invalid class IDs. `Snapshot` carries identity and lifecycle values
+without exposing mutable tracker state. Neither type imports MLX or a detector provider.
+
+### D02: MLX value conversion
+
+`mlx_plugins/boundary.py` converts MLX boxes to pixel-space `xyxy` tuples.
+`validate_index` requires consecutive calls starting at 1, so an empty detection frame
+must still advance the tracker. `frame_result` maps snapshots back to MLX: a confirmed
+missing track is `LOST`, an observed confirmed track is `CONFIRMED`, and an unconfirmed
+track is `TENTATIVE`. It preserves confidence, class, label, and last-observed frame;
+the writer decides export eligibility.
+
+### D03: Lazy appearance encoder
+
+`components/deep_sort.py` stores encoder settings without loading weights. The first
+call with crops constructs `MobileNetv2_Embedder`; later calls reuse it. `bgr=True`
+matches OpenCV frames, `half=False` selects full precision, and CPU is the default. The
+injected encoder contract is one finite, nonzero feature vector per crop. Empty frames
+bypass the encoder entirely.
+
+### D04: Backend configuration and reset
+
+`DeepSortBackend` validates age, confirmation count, gallery budget, and cosine-distance
+threshold. `embedder=None` disables per-pool encoders because features are supplied
+explicitly; `nms_max_overlap=1.0` disables backend overlap suppression. `reset` clears
+class pools, snapshot mappings, and the session ID counter, while retaining the encoder
+and its loaded weights. `backend_factory` is the replaceable construction boundary.
+
+### D05: Crops and feature validation
+
+`DeepSortBackend.update` requires a nonempty uint8 BGR image when detections exist. It
+clips boxes to image bounds, rejects fully outside boxes, and uses floor/ceil crop edges
+to retain fractional box coverage. Crops and prepared detections stay in the same order.
+The encoder runs once for the batch; its matrix must have one row per crop, positive
+feature width, finite values, and no zero-length vectors. Crops remain local to this
+call.
+
+### D06: Class pools and backend updates
+
+Detections and embeddings are grouped by class; a backend is created only for a newly
+active class. Every existing pool receives an update, even if that class has no
+detection in the current frame, so missing tracks age. The wrapper converts `xyxy` to
+backend `[left, top, width, height]`, passes features through `embeds`, and carries the
+original observation through `others`. Motion and appearance association occur inside
+the backend; this wrapper does not implement that matcher.
+
+### D07: Identity and snapshot mapping
+
+A `(class_id, backend track ID)` key finds the previous snapshot and preserves its
+session identity; new keys allocate increasing IDs. `time_since_update` distinguishes
+observed from predicted tracks. Missing tracks retain prior detection metadata and
+`last_seen`, while `to_ltrb()` supplies current geometry. `is_confirmed()` supplies
+confirmation state. Replacing `previous` with the current map removes expired entries,
+empty pools are deleted, and snapshots are sorted by global identity.
+
+### D08: Plugin entrypoint and errors
+
+`mlx_plugins/deep_sort.py` selects the injected encoder or lazy default and passes
+backend options to the core. `update` validates frame order, converts detections,
+forwards the image, and converts returned snapshots. Listed input, dependency, and
+backend failures become actionable `MLXUserError` values with their original causes.
+`reset` clears core session state and the plugin index. Reset after a failed update
+because backend mutation is not transactional.
+
+### D09: Synthetic contract tests
+
+`tests/test_plugin.py` uses synthetic boxes and lightweight collaborators to test the
+public plugin contract. The lifecycle test follows an ID from tentative to confirmed,
+then through missing frames and expiry, and verifies that reset restarts IDs.
+Neighboring tests cover class separation, invalid inputs, frame ownership, keyword
+arguments, frame alignment, and independent sessions. These checks establish software
+behavior, not tracking accuracy on a dataset.
+
+### D10: Per-frame execution
+
+`examples/run_observations.py` loads the installed class through
+`CreateTrackingAlgorithm` and the documented JSON options. `RunTrackByDetectionCommand`
+supplies consecutive frame indices while the example supplies normalized detections.
+Three observations exercise confirmation, then an empty update exercises loss. The
+`finally` block resets the command and tracker even if an assertion fails. This path
+needs no detector; the Deep SORT default encoder still needs its runtime dependencies
+and weights.
+
+### D11: Independent benchmark sessions
+
+`examples/session_factory.py` returns a factory that constructs a new plugin and injects
+it into `RunTrackingVideo` for each sequence. This keeps identities and histories
+separate while forwarding workflow collaborators. The Deep SORT factory shares only its
+encoder across sessions; each backend and appearance gallery is new. The Kalman factory
+creates independent filters for every session.
 
 ## How the example works
 

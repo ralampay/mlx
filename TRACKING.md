@@ -9,6 +9,7 @@
 - [Portable 2D Replay Without the Video](#portable-2d-replay-without-the-video)
 - [Class-Aware Output and MOT Extraction](#class-aware-output-and-mot-extraction)
 - [MOT Input and Output](#mot-input-and-output)
+- [Class-aware tracking evaluation](#class-aware-tracking-evaluation)
 - [Built-in Examples](#built-in-examples)
 - [Writing Your Own Tracker](#writing-your-own-tracker)
 - [Python API](#python-api)
@@ -19,7 +20,7 @@ frame is detected by the selected object-detection provider, normalized to MLX
 
 ```text
 video → Ultralytics or LibreYOLO adapter → normalized detections
-      → selected tracker → tracks.jsonl + tracks.txt → optional MOT benchmark
+      → selected tracker → tracks.jsonl + tracks.txt → optional tracking evaluation
 ```
 
 The tracker never imports or invokes YOLO. This makes the same tracker compatible
@@ -31,7 +32,7 @@ with every detector that implements MLX's `DetectionAdapter` contract.
 | --- | --- |
 | CLI mode / default action | `track` / `run`; use an explicit action in scripts |
 | Installation | `.[tracking,object-detection-ultralytics]` or the LibreYOLO equivalent; see the [installation guide](README.md#installation) |
-| Inputs | Video plus a detector; optional MOT ground truth and tracker configuration |
+| Inputs | Video plus a detector; optional MOT/JSONL ground truth and tracker configuration |
 | Outputs | Class-aware JSONL, MOT text, replay artifacts, and optional metrics |
 
 Tracker state belongs to one tracking session. Select the detector provider independently from the tracking algorithm.
@@ -240,12 +241,12 @@ Each tracking run writes the same confirmed, currently observed tracks to two
 separate artifacts. `tracks.jsonl` is the lossless MLX interchange format and keeps
 `class_id`, `label`, `xyxy` coordinates, confidence, frame ID, and track ID.
 `tracks.txt` is the class-agnostic, exactly 10-column MOTChallenge projection used
-by the benchmark command and standard MOT tools. MLX does not put an unofficial
+by legacy evaluation and standard MOT tools. MLX does not put an unofficial
 eleventh class column in the MOT file.
 
 In short, class information is stored in `tracks.jsonl` and copied into prediction
 rows in `replay.json`; it is intentionally absent from `tracks.txt` because the
-standard MOT prediction format has no class column. Ground-truth replay rows also
+standard MOT prediction format has no class column. Ground-truth replay rows
 have `class_id: null` and `label: null` when the input is standard 10-column MOT.
 
 One `tracks.jsonl` line looks like this:
@@ -303,7 +304,7 @@ default and writes MOTA, mean matched IoU (MOTP), IDF1, precision, recall, match
 false positives, misses, and ID switches. Ground-truth rows with a non-positive
 confidence/mark field are ignored.
 
-The normal run benchmarks its generated `tracks.txt` automatically when
+The default class-agnostic run benchmarks its saved observations automatically when
 `--ground-truth` is supplied:
 
 ```bash
@@ -459,3 +460,25 @@ video.
 already own a detector or frame loop, `RunObjectDetectionTrackingCommand` performs
 detection plus one tracking update, while `RunTrackByDetectionCommand` accepts
 already normalized `TrackingDetection` values.
+
+## Class-aware tracking evaluation
+
+Use `--evaluation-mode class-aware --ground-truth-format mlx-jsonl` with labeled
+annotations to require both class agreement and box overlap. Class-aware runs write
+pooled and per-class metrics, preserve ground-truth classes in replay, and support
+live OpenCV display while predictions are recorded. Evaluation still happens after
+the complete run; early cancellation skips it.
+
+The [tracking evaluation guide](docs/tracking-evaluation.md) defines the annotation
+and class-map schemas, class matching and pooled metrics, dataset manifest fields,
+and complete live/offline commands. `track --action evaluate --tracking-jsonl ...`
+reevaluates saved predictions without loading a detector or video. Existing MOT
+commands remain class-agnostic by default; `--track-class-id` filters predictions,
+not annotations. A wrong-class prediction can match in class-agnostic mode but
+becomes a false positive and a miss in class-aware mode.
+
+For a local collection with raw originals archived under `tmp`, see
+[local collection organization](docs/tracking-evaluation.md#organize-a-local-collection-with-an-archive).
+Use a ready dataset subdirectory such as `$HOME/datasets/tracking/MOT16`, not the
+collection root: recursive discovery also finds archived manifests. Keep benchmark
+outputs outside the dataset collection.

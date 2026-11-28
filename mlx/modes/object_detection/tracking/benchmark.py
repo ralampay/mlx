@@ -12,6 +12,8 @@ from mlx.core.streaming import OpenCVFrameSource
 from mlx.modes.object_detection.commands import CreateObjectDetector
 from mlx.modes.object_detection.requests import ObjectDetectionRequest
 from mlx.modes.object_detection.tracking.data import SequenceFrameSource, discover_tracking_sequences
+from mlx.modes.object_detection.tracking.evaluate import ClassAwareTrackingEvaluationResult, pooled_tracking_metrics
+from mlx.modes.object_detection.tracking.ground_truth import prepare_tracking_ground_truth
 from mlx.modes.object_detection.tracking.evaluation import require_motmetrics
 from mlx.modes.object_detection.tracking.requests import TrackingBenchmarkRequest
 from mlx.modes.object_detection.tracking.session import RunTrackingVideo
@@ -54,17 +56,29 @@ class BenchmarkTrackingDataset:
         sequences = discover_tracking_sequences(Path(request.dataset_path).expanduser(), request.split)
         output = Path(tracking.output_path).expanduser().resolve()
         for sequence in sequences:
+            if tracking.ground_truth_format is not None and tracking.ground_truth_format != sequence.ground_truth_format:
+                raise MLXUserError(f"Ground-truth format conflicts with manifest for '{sequence.key}'.")
+            mapping = Path(tracking.class_map).expanduser() if tracking.class_map else sequence.class_map
+            if mapping is not None and mapping.resolve().is_relative_to(output):
+                raise MLXUserError("Benchmark class maps must be outside the output directory.")
+            prepare_tracking_ground_truth(
+                sequence.ground_truth, format=sequence.ground_truth_format, mode=tracking.evaluation_mode,
+                class_map_path=mapping, frame_count=sequence.frame_count,
+            )
             if output.is_relative_to(sequence.root.resolve()) or sequence.root.resolve().is_relative_to(output):
                 raise MLXUserError("Benchmark output must be separate from prepared sequence inputs.")
         if not tracking.overwrite:
-            collisions = [output / name for name in ("summary.json", "summary.csv", "run_metadata.json")]
+            collisions = [output / name for name in ("summary.json", "summary.csv", "per_class.csv", "run_metadata.json")]
             collisions.extend(output / s.key for s in sequences)
             if any(p.exists() for p in collisions):
                 raise MLXUserError(f"Benchmark artifacts already exist under '{output}'. Pass --overwrite to replace them.")
         require_motmetrics()
+        if tracking.overwrite:
+            (output / "per_class.csv").unlink(missing_ok=True)
         detector = self.detector or CreateObjectDetector(ObjectDetectionRequest.from_config(tracking.detector_config())).execute()
         metadata = {
-            "version": 1, "evaluation": "MLX MOT metrics (not official dataset protocols)",
+            "version": 1, "evaluation": "MLX tracking metrics (not official dataset protocols)",
+            "evaluation_mode": tracking.evaluation_mode,
             "settings": request, "complete": False,
             "model_sha256": sha256_file(tracking.model_path) if tracking.model_path and Path(tracking.model_path).is_file() else None,
             "inputs": [{"sequence": s.key, "manifest_sha256": sha256_file(s.root / "sequence.json")} for s in sequences],
@@ -116,7 +130,9 @@ class BenchmarkTrackingDataset:
             else:
                 source = self.source_factory(sequence)
             result = self.session_factory(
-                replace(request.tracking, file_path=None, output_path=str(output), ground_truth=str(sequence.ground_truth)),
+                replace(request.tracking, file_path=None, output_path=str(output), ground_truth=str(sequence.ground_truth),
+                        ground_truth_format=sequence.ground_truth_format,
+                        class_map=request.tracking.class_map or (str(sequence.class_map) if sequence.class_map else None)),
                 detector=detector, frame_source=source, frame_sink=sink, renderer=renderer, reporter=self.reporter,
             ).execute()
             if not result.stopped_by_user and result.frames_processed != sequence.frame_count:
@@ -129,7 +145,10 @@ class BenchmarkTrackingDataset:
                 "compiled_video": str(compiled) if compiled else None,
                 "annotated_video": str(annotated) if annotated else None,
                 "result": result,
-                **(result.benchmark.to_dict() if result.benchmark else {}),
+                "evaluation_mode": request.tracking.evaluation_mode,
+                **(pooled_tracking_metrics(result.benchmark).to_dict() if result.benchmark else {}),
+                **({"per_class": result.benchmark.to_dict()["per_class"]}
+                   if isinstance(result.benchmark, ClassAwareTrackingEvaluationResult) else {}),
             }
         except BaseException:
             if writer is not None:
@@ -157,7 +176,13 @@ class BenchmarkTrackingDataset:
     @staticmethod
     def _write_summary(output, rows, complete):
         write_json_atomic(output / "summary.json", {"complete": complete, "sequences": rows})
-        columns = ["sequence", "status", "frames_processed", "mota", "motp", "idf1", "precision", "recall",
+        columns = ["sequence", "status", "evaluation_mode", "frames_processed", "mota", "motp", "idf1", "precision", "recall",
                    "ground_truth_objects", "predictions", "matches", "false_positives", "misses", "id_switches",
                    "compiled_video", "annotated_video", "error"]
         write_csv(output / "summary.csv", rows, fieldnames=columns)
+        class_rows = [{"sequence": row["sequence"], **metrics}
+                      for row in rows for metrics in row.get("per_class", [])]
+        if any(row.get("evaluation_mode") == "class-aware" for row in rows):
+            metric_columns = ["frames", "ground_truth_objects", "predictions", "matches", "false_positives",
+                              "misses", "id_switches", "mota", "motp", "idf1", "precision", "recall"]
+            write_csv(output / "per_class.csv", class_rows, fieldnames=["sequence", "class_id", *metric_columns])

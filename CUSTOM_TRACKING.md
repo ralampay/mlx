@@ -1113,3 +1113,13 @@ tool.
 - Focused and full tests pass.
 - `TRACKING.md` and `ARCHITECTURE.md` are updated if public behavior, ownership,
   data flow, or extension contracts change.
+
+## Class-aware evaluation annotations
+
+The plugin contract and prediction formats above are unchanged. Plugins must preserve
+detector classes so class-aware evaluation can compare them correctly. Ground truth
+uses the separate `mlx.tracking.ground-truth/v1` JSONL schema with frame/track/class IDs
+and pixel-space `xyxy` boxes, without prediction confidence. See
+[tracking evaluation formats](docs/tracking-evaluation.md#ground-truth-jsonl-v1) for
+the exact schema, optional ID mapping, validation, and per-class result contract.
+Standard MOT prediction files never gain a class column.

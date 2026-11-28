@@ -9,6 +9,7 @@ By the end of this guide, you will be able to:
 - Install and load the plugin, configure it, and verify its behavior with synthetic tests.
 - Run tracking from Python or the CLI and distinguish observed tracks from predictions.
 - Reset sessions safely and recognize the algorithm's limitations.
+- Evaluate class-labeled annotations and interpret per-class and pooled tracking scores.
 
 ## Theory
 
@@ -121,6 +122,46 @@ flowchart LR
 Deep SORT example, a tentative track here can survive a miss, but its confirmation
 streak restarts. Confirmation, once earned, is retained until expiry or reset.
 
+### Class-aware evaluation
+
+Tracking assigns identities; **evaluation** compares saved observations to annotated
+**ground truth**. **Class-agnostic** evaluation ignores object categories during
+matching. **Class-aware** evaluation requires the same category as well as enough
+box overlap. **Intersection over union (IoU)** measures overlap area divided by union
+area; `--benchmark-iou` is the minimum acceptable overlap, default `0.5`.
+
+A **class map** explicitly translates annotation class IDs into detector class IDs;
+labels such as "person" are display text, not matching keys. Without a map, IDs
+must already mean the same thing. Ground-truth identities remain stable across frames.
+
+```mermaid
+flowchart LR
+    GT["Annotated boxes, identities, classes"] -->|"Optional class map"| Classes["Detector class IDs"]
+    Prediction["Saved confirmed observations"] -->|"Predicted class"| Gate["Same class and sufficient IoU?"]
+    Classes -->|"Annotated class and box"| Gate
+    Gate -->|"Yes: candidate association"| Match["Measure identity consistency"]
+    Gate -->|"No valid association"| Errors["False positives and misses"]
+    Match -->|"Per-class accumulators"| Scores["Per-class and pooled metrics"]
+    Errors -->|"Per-class counts"| Scores
+```
+
+*Class agreement is required before a geometric match can count.* An overlapping
+car prediction on a person annotation is a **false positive** for cars and a **miss**
+for people. An **ID switch** occurs when association changes the predicted identity
+for an annotated object. Predicted numeric IDs need not equal annotated IDs.
+
+**Per-class metrics** score each category separately. **Pooled metrics** combine
+those accumulators, not their percentages: nine correct observations in one class
+and one miss in another give pooled **recall** (the fraction of annotated observations
+recovered) of `0.9`, not `0.5`. Classes found only in predictions still contribute
+false positives. Undefined scores are `null`, not perfect scores.
+
+Evaluation follows a complete run. The **frame count** includes empty trailing
+frames. Stopping the live display early saves partial tracks but skips metrics.
+`--track-class-id` filters predictions only; supply matching annotations for a
+single-category evaluation. These metrics evaluate the detector and tracker together,
+not detector classification accuracy in isolation or an official benchmark protocol.
+
 ## Walkthrough
 
 ### Before you begin
@@ -155,6 +196,7 @@ link back to Theory and identify the corresponding files and inline markers.
 
 | Theory concepts | Walkthrough application |
 | --- | --- |
+| [Evaluation, ground truth, class-agnostic/class-aware matching, IoU, class map, false positives, misses, ID switches, per-class/pooled metrics, recall, undefined scores, frame count, and cancellation](#class-aware-evaluation) | [Prepare and interpret evaluation](#prepare-and-interpret-evaluation) |
 | [Detections, frames, observations, xyxy boxes, class IDs, labels, confidence, and track IDs](#detections-tracks-and-observations) | [K01: Observation validation](#k01-observation-validation) |
 | [Plugin loading, contract, boundary conversion, immutable snapshots, and TrackingFrameResult](#mlx-and-plugin-responsibilities) | [K02: MLX value conversion](#k02-mlx-value-conversion) |
 | [Sessions, frame indices, empty frames, equal intervals, reset, failure recovery, and resource ownership](#mlx-and-plugin-responsibilities) | [K10: Per-frame execution](#k10-per-frame-execution) |
@@ -1200,6 +1242,55 @@ MLX's internal tracking classes.
 See also [the MLX tracker extension tutorial](../docs/tutorials/adding-a-tracker.md) and
 [the canonical architecture](../ARCHITECTURE.md).
 
+### Prepare and interpret evaluation
+
+Theory connection: [Class-aware evaluation](#class-aware-evaluation).
+
+Create annotations for your actual video, using the dedicated ground-truth schema.
+This illustrative `gt.jsonl` row describes one person in frame 1; it is not ground
+truth for an arbitrary video. Annotate every evaluated object in every relevant
+frame and reuse its `track_id` across frames:
+
+```jsonl
+{"schema_version":"mlx.tracking.ground-truth/v1","frame_id":1,"track_id":7,"class_id":1,"label":"person","bounding_box":{"x1":100,"y1":60,"x2":150,"y2":180}}
+```
+
+If your detector uses class `2` for person, save this as `class-map.json`:
+
+```json
+{"1":2}
+```
+
+The map applies the Theory class-ID translation to annotations. Cover every annotated
+class, using distinct detector IDs; labels do not change matching. If IDs already
+align, omit the map option. Keep all other classes annotated when evaluating them;
+filtering detections with `--track-class-id` does not filter ground truth.
+
+Install the evaluation dependency from the same plugin environment:
+
+```bash
+python -m pip install -e '../mlx[tracking]'
+```
+
+The final commands below select the class-aware evaluator. Its `metrics.json` contains
+`pooled` and `per_class` results. Compare `class_id` entries with the mapped IDs:
+a wrong-class box contributes `false_positives` in the predicted class and `misses`
+in the annotated class, even when the overlap meets `--benchmark-iou`. An identity
+change is counted in `id_switches`; matching does not require equal numeric IDs.
+
+Read each class's `recall` alongside its observation count. The Theory example's
+nine matches and one miss produce pooled recall `0.9`: the metric engine combines
+class-separated accumulators rather than averaging the two class recalls. Check
+prediction-only classes too. `null` scores mean a metric is undefined and appear
+as dashes in the CLI/replay. Replay displays the annotated classes and both score levels.
+
+Let playback finish to write evaluation. Pressing `q` or `Esc` stops early and skips
+metrics; on overwrite, old metrics are removed. For offline reevaluation, replace
+`120` below with the full video's evaluated frame count, including frames after the
+last detection. This keeps misses and empty trailing frames aligned. The class-agnostic
+command instead ignores categories and cannot establish classification correctness.
+For exact schemas and dataset commands, see [tracking evaluation](../docs/tracking-evaluation.md).
+
 ### Run with MLX
 
 After completing Steps 1–6, run the commands below from your
@@ -1241,3 +1332,74 @@ confirmed observations. Remove `--no-display` to show the live tracking window.
 For another run, choose a fresh `--output` directory; add `--overwrite` only when
 you intend to replace the previous output. See [Step 8](#step-8-track-a-real-video-through-mlx)
 for output details and optional evaluation.
+
+#### Live display with legacy class-agnostic evaluation
+
+After installing the tracking extra above, supply matching 10-column MOT annotations.
+The absence of `--no-display` opens the OpenCV window on a GUI-capable machine:
+
+```bash
+python -m mlx --mode track --action run \
+  --provider libreyolo --model-path "/path/to/detector.pt" \
+  --file-path "/path/to/video.mp4" --device cpu \
+  --tracker custom_tracking.mlx_plugins.kalman:KalmanIoUTracker \
+  --tracker-config configs/kalman.json \
+  --ground-truth "/path/to/gt.txt" \
+  --output ./tracking-mot-evaluation
+```
+
+#### Live display with class-aware evaluation
+
+Replace the annotation/map paths with your prepared files. Omit `--class-map` when
+annotation and detector IDs already agree. Evaluation is saved after playback finishes:
+
+```bash
+python -m mlx --mode track --action run \
+  --provider libreyolo --model-path "/path/to/detector.pt" \
+  --file-path "/path/to/video.mp4" --device cpu \
+  --tracker custom_tracking.mlx_plugins.kalman:KalmanIoUTracker \
+  --tracker-config configs/kalman.json \
+  --ground-truth "/path/to/gt.jsonl" --ground-truth-format mlx-jsonl \
+  --evaluation-mode class-aware --class-map "/path/to/class-map.json" \
+  --benchmark-iou 0.5 --output ./tracking-class-evaluation
+```
+
+#### Reevaluate saved predictions without inference
+
+Use the same annotations and map, and replace `120` with the actual frame count:
+
+```bash
+python -m mlx --mode track --action evaluate \
+  --tracking-jsonl ./tracking-class-evaluation/tracks.jsonl \
+  --ground-truth "/path/to/gt.jsonl" --ground-truth-format mlx-jsonl \
+  --evaluation-mode class-aware --class-map "/path/to/class-map.json" \
+  --frame-count 120 --benchmark-iou 0.5 --output ./tracking-reevaluation
+```
+
+This writes a new `metrics.json` without modifying the original run or replay.
+Use a fresh output directory or explicitly add `--overwrite` to replace prior results.
+
+#### Benchmark a prepared class-aware dataset
+
+From this plugin project's environment, select one ready dataset directory from
+[your local collection](../docs/tracking-evaluation.md#organize-a-local-collection-with-an-archive).
+Do not select the collection parent or its `tmp` archive. The example assumes that
+both the annotations and your detector use class `0` for person:
+
+```bash
+python -m mlx --mode track --action benchmark \
+  --dataset "$HOME/datasets/tracking/MOT16" \
+  --provider libreyolo --model-path "/path/to/detector.pt" --device cpu \
+  --tracker custom_tracking.mlx_plugins.kalman:KalmanIoUTracker \
+  --tracker-config configs/kalman.json --track-class-id 0 \
+  --evaluation-mode class-aware \
+  --output "$HOME/datasets/tracking-results/kalman-filter-MOT16-run-01"
+```
+
+The sequence manifests select labeled JSONL and the default person-class map.
+The default path displays trajectories in OpenCV and saves annotated videos;
+metrics are written after each complete sequence. Add `--no-display` for saved
+video without a window, or `--real-time-results False` for evaluation without video
+rendering. A different detector person ID requires both `--track-class-id` and a
+`--class-map` override. The linked collection instructions show that mapping.
+Keep the output outside the dataset directory and choose a fresh path per run.

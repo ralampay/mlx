@@ -12,6 +12,7 @@ from mlx.modes.object_detection.tracking.class_aware import (
     ClassAwareTrackingRecord,
     read_class_aware_tracking_file,
 )
+from mlx.modes.object_detection.tracking.ground_truth import read_tracking_ground_truth, prepare_tracking_ground_truth
 from mlx.modes.object_detection.tracking.mot import MOTRecord, read_mot_file
 from mlx.modes.object_detection.tracking.replay_html import (
     render_tracking_replay_html,
@@ -44,7 +45,9 @@ class ExportTrackingReplay:
         frame_count: int | None = None,
         fps: float = 30.0,
         ground_truth_path: Path | None = None,
-        metrics: Mapping[str, int | float | None] | None = None,
+        metrics: Mapping[str, Any] | None = None,
+        ground_truth_format: str = "mot",
+        class_map_path: Path | None = None,
         run_metadata: Mapping[str, Any] | None = None,
         source_name: str | None = None,
         overwrite: bool = False,
@@ -60,6 +63,8 @@ class ExportTrackingReplay:
         self.frame_count = frame_count
         self.fps = fps
         self.ground_truth_path = ground_truth_path
+        self.ground_truth_format = ground_truth_format
+        self.class_map_path = class_map_path
         self.metrics = metrics
         self.run_metadata = run_metadata or {}
         self.source_name = source_name
@@ -83,11 +88,7 @@ class ExportTrackingReplay:
             class_aware_records,
             class_aware_path=self.class_aware_path,
         )
-        ground_truth = (
-            read_mot_file(self.ground_truth_path, ground_truth=True)
-            if self.ground_truth_path is not None
-            else ()
-        )
+        ground_truth, ground_truth_metadata = self._read_ground_truth()
         if self.frame_count is not None:
             prediction_frame = max(
                 (record.frame_id for record in predictions),
@@ -107,6 +108,7 @@ class ExportTrackingReplay:
             predictions,
             ground_truth,
             class_metadata=class_metadata,
+            ground_truth_metadata=ground_truth_metadata,
         )
         try:
             data_text = json.dumps(payload, indent=2, allow_nan=False) + "\n"
@@ -134,6 +136,21 @@ class ExportTrackingReplay:
             ),
         )
 
+    def _read_ground_truth(self):
+        if self.ground_truth_path is None:
+            return (), {}
+        if self.ground_truth_format == "mot" and self.class_map_path is None:
+            return read_mot_file(self.ground_truth_path, ground_truth=True), {}
+        if self.class_map_path is not None:
+            annotations, _ = prepare_tracking_ground_truth(
+                self.ground_truth_path, format=self.ground_truth_format, mode="class-aware",
+                class_map_path=self.class_map_path,
+            )
+        else:
+            annotations = read_tracking_ground_truth(self.ground_truth_path, self.ground_truth_format)
+        return (tuple(r.to_mot_record() for r in annotations),
+                {(r.frame_id, r.track_id): r for r in annotations})
+
     def _validate_options(self) -> None:
         if self.frame_width is not None and self.frame_width < 1:
             raise MLXUserError("Tracking replay frame width must be one or greater.")
@@ -160,6 +177,7 @@ class ExportTrackingReplay:
         ground_truth: tuple[MOTRecord, ...],
         *,
         class_metadata: Mapping[tuple[int, int], ClassAwareTrackingRecord],
+        ground_truth_metadata: Mapping | None = None,
     ) -> dict[str, Any]:
         all_records = predictions + ground_truth
         max_frame = max((record.frame_id for record in all_records), default=0)
@@ -188,7 +206,7 @@ class ExportTrackingReplay:
                 class_metadata=class_metadata,
             ),
             "ground_truth": (
-                _record_collection(ground_truth) if self.ground_truth_path else None
+                _record_collection(ground_truth, class_metadata=ground_truth_metadata) if self.ground_truth_path else None
             ),
             "metrics": dict(self.metrics) if self.metrics is not None else None,
         }

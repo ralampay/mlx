@@ -2,6 +2,20 @@
 from mlx.core.cli_options import CliOption, boolean_value
 
 OPTIONS = (
+    CliOption(('--evaluation-mode',), {
+        'choices': ('class-agnostic', 'class-aware'), 'default': 'class-agnostic',
+        'help': 'Tracking evaluation matching policy; class-aware requires labeled JSONL ground truth.',
+    }),
+    CliOption(('--ground-truth-format',), {
+        'choices': ('mot', 'mlx-jsonl'), 'default': None,
+        'help': 'Annotation format; defaults to mot for runs, or the sequence manifest for benchmarks.',
+    }),
+    CliOption(('--class-map',), {
+        'default': None, 'help': 'JSON mapping of ground-truth class IDs to detector IDs (class-aware only).',
+    }),
+    CliOption(('--frame-count',), {
+        'type': int, 'default': None, 'help': 'Total evaluated frames, required for track --action evaluate.',
+    }),
     CliOption(('--tracker',), {
         'default': 'bytetrack',
         'help': 'Tracking algorithm alias or external package.module:ClassName.',
@@ -24,12 +38,12 @@ OPTIONS = (
     CliOption(('--tracking-jsonl',), {
         'default': None,
         'dest': 'tracking_jsonl',
-        'help': 'Class-aware tracks.jsonl input used by track --action export-mot.',
+        'help': 'Class-aware tracks.jsonl input for track --action export-mot or evaluate.',
     }),
     CliOption(('--ground-truth', '--gt-file'), {
         'default': None,
         'dest': 'ground_truth',
-        'help': 'Optional 10-column MOTChallenge ground-truth file used for tracking benchmarks.',
+        'help': 'Ground-truth annotations; select their format with --ground-truth-format.',
     }),
     CliOption(('--track-class-id',), {
         'action': 'append',

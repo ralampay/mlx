@@ -2,6 +2,10 @@
 from importlib import import_module
 
 _EXPORTS = {
+    'EvaluateTracking': ('mlx.modes.object_detection.tracking.evaluate', 'EvaluateTracking'),
+    'ClassAwareTrackingEvaluationResult': ('mlx.modes.object_detection.tracking.evaluate', 'ClassAwareTrackingEvaluationResult'),
+    'TrackingGroundTruthRecord': ('mlx.modes.object_detection.tracking.ground_truth', 'TrackingGroundTruthRecord'),
+    'read_tracking_ground_truth': ('mlx.modes.object_detection.tracking.ground_truth', 'read_tracking_ground_truth'),
     'BoundingBox': ('mlx.modes.object_detection.tracking.models', 'BoundingBox'),
     'CLASS_AWARE_SCHEMA_VERSION': ('mlx.modes.object_detection.tracking.class_aware', 'CLASS_AWARE_SCHEMA_VERSION'),
     'ClassAwareTrackingRecord': ('mlx.modes.object_detection.tracking.class_aware', 'ClassAwareTrackingRecord'),

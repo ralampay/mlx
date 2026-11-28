@@ -23,6 +23,9 @@ class TrackingRequest:
     overwrite: bool = False
     display: bool = True
     extras: Mapping[str, Any] = field(default_factory=dict, repr=False)
+    evaluation_mode: str = "class-agnostic"
+    ground_truth_format: str | None = None
+    class_map: str | None = None
 
     @classmethod
     def from_config(cls, config: Mapping[str, Any]) -> TrackingRequest:

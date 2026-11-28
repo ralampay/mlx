@@ -100,3 +100,13 @@ routing, validation, and dependency rules.
 Temporal numeric CSV generation uses `--mode time_series` with `train`, `synthesize`,
 and `benchmark`; see the [time-series guide](time-series.md) for column selection,
 shared VAE hyperparameters, checkpoint sampling, and quality reports.
+
+## Evaluate class-aware tracking
+
+Tracking supports `--evaluation-mode class-agnostic|class-aware`,
+`--ground-truth-format mot|mlx-jsonl`, and optional `--class-map PATH`.
+`--mode track --action evaluate` reads `--tracking-jsonl`, `--ground-truth`, and a
+required `--frame-count`, then writes metrics under `--output` without inference.
+Existing video runs default to class-agnostic MOT annotations. Dataset benchmarks
+read annotation formats from their manifests. See [tracking evaluation](tracking-evaluation.md)
+for schemas, mapping rules, and complete commands.

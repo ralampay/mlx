@@ -264,7 +264,7 @@ The primary workflow commands are:
 | Saliency mapping | `TrainSaliencyModel`, `TrainSaliencyModelGroup`, `GenerateSaliencySamples`, `SmokeTestSaliencyModels`, `BenchmarkSaliencyMapping`, `BenchmarkSaliencyModelGroup`, `InferSaliencyImage`, `BuildSaliencyDataset`, `ListSaliencyModels` |
 | Video anomaly detection | `TrainVideoAnomalyModel`, `BenchmarkVideoAnomalyModel`, `InferVideoAnomaly`, `ListVideoAnomalyModels`, AWS all-model submit/status/resume commands |
 | Object detection | `TrainObjectDetectionModel`, `FineTuneObjectDetectionModel`, `BenchmarkObjectDetectionModel`, `CreateObjectDetector`, `ConvertObjectDetectionModel`, `ListObjectDetectionModels`, `RunObjectDetectionStream`, `PrepareDawnAdapterDataset`, `VerifyFoundationCheckpoint`, `CalibrateAdapterBatchSize`, `RunAdapterExperiment`, `GenerateAdapterReport`, `CacheAdapterSlicePredictions`, `GenerateAdapterSliceReport`, AWS submit/status/stop/resume and best-model locator commands |
-| Tracking | `CreateTrackingAlgorithm`, `RunObjectDetectionTrackingCommand`, `RunTrackByDetectionCommand`, `RunTrackingVideo`, `PrepareTrackingBenchmarks`, `CompileTrackingVideo`, `BenchmarkTrackingDataset`, `ExportMOTFromClassAwareTracking`, `BenchmarkMOTTracking`, `ExportTrackingReplay` |
+| Tracking | `CreateTrackingAlgorithm`, `RunObjectDetectionTrackingCommand`, `RunTrackByDetectionCommand`, `RunTrackingVideo`, `PrepareTrackingBenchmarks`, `CompileTrackingVideo`, `BenchmarkTrackingDataset`, `ExportMOTFromClassAwareTracking`, `BenchmarkMOTTracking`, `EvaluateTracking`, `ExportTrackingReplay` |
 | Text embedding | `EmbedTextCommand`, `BenchmarkTextEmbeddingCommand`, `PrepareRetrievalDatasets`, `BenchmarkAutoencoderRetrieval`, `TransformEmbeddingArtifacts`, `AnalyzeAutoencoderRetrieval`, `BenchmarkConfiguredAutoencoders`, `SelectAutoencoderExperimentSettings`; legacy `EmbedCsvCommand` remains supported |
 | Time series | `TrainTimeSeriesGenerator`, `SynthesizeTimeSeries`, `BenchmarkSyntheticTimeSeries` |
 | Autoencoder | `TrainAutoencoder`, `EmbedAutoencoder`, `ListAutoencoderModels`, `ListAutoencoderLosses` |
@@ -487,11 +487,37 @@ matched IoU, IDF1, precision, recall, false positives, misses, and identity swit
 memory is bounded by active/lost tracks and current-frame detections; video frames and complete
 trajectory histories are not retained.
 
+`ground_truth` owns the separate `mlx.tracking.ground-truth/v1` JSONL annotation
+schema, immutable normalized records, strict identity/geometry validation, and optional
+annotation-to-detector class mappings. Prediction JSONL and MOT serialization remain
+unchanged. The ground-truth boundary normalizes formats without loading models or metrics.
+
+`EvaluateTracking.execute()` coordinates annotation loading, saved-prediction reading,
+frame-range validation, shared accumulator scoring, and result writing. Readers and the
+writer can be injected. `evaluation` owns the shared MOT metric engine; the existing
+`BenchmarkMOTTracking` API and flat result remain compatible. Class-aware evaluation
+requires labeled JSONL, partitions the union of annotated/predicted classes, and pools
+independent accumulators using motmetrics aggregation, not averages of percentages.
+`ClassAwareTrackingEvaluationResult` exposes pooled and per-class results with the effective
+class map and IoU threshold; its serialized schema is `mlx.tracking.evaluation/v1`.
+Undefined metrics serialize as null. Class and sequence identities remain isolated.
+
+Video sessions and the offline `track evaluate` action use the same evaluation command.
+Offline evaluation requires the actual frame count, including empty trailing frames.
+The runner constructs configuration and presentation only. Class-agnostic remains the
+default; `--track-class-id` continues to filter predictions rather than ground truth.
+Ground-truth formats and maps are validated before inference; recoverable failures become
+contextual `MLXUserError` messages. Overwrite runs remove old metrics before processing
+so cancellation cannot expose stale results. New-format examples and exact contracts are
+in [tracking evaluation](docs/tracking-evaluation.md).
+
 `ExportTrackingReplay` is downstream of tracking serialization and does not depend on a detector,
 tracker, OpenCV, or source video. It writes a versioned `replay.json` projection plus a
 self-contained `replay.html` browser player. The JSON preserves canvas/FPS metadata, run settings,
 prediction boxes and class metadata, optional ground-truth boxes, and optional metrics, but omits
-provider objects and absolute video paths. It validates that the optional class-aware sidecar and
+provider objects and absolute video paths. Labeled ground truth preserves mapped class IDs
+and original display labels; metrics may be legacy flat values or the versioned class-aware
+result. Replay presentation renders pooled and per-class metrics. It validates that the optional class-aware sidecar and
 MOT predictions describe identical rows before combining them. `OpenCVFrameSource` exposes FPS
 and geometry through the optional
 `MetadataFrameSource` capability; commands still accept minimal `FrameSource` implementations,
@@ -507,6 +533,9 @@ rejected rather than arbitrarily merged. Dataset preparation never downloads mis
 
 `data.TrackingSequence` is the version-1 manifest contract: dataset/split/name, relative media
 and ground-truth paths, media kind, geometry, FPS, and increasing zero-based source frame indices.
+Optional `ground_truth_format` (default `mot`) and sequence-relative `class_map` fields
+extend version 1 without changing old manifests. A CLI format must agree with manifests;
+a CLI map overrides manifest maps. All sequence annotations are preflighted before inference.
 Evaluation frame IDs are contiguous and one-based. `SequenceFrameSource` owns numeric image
 ordering and sequential video selection. PersonPath22 selects explicitly annotated frames and
 visible person boxes; manifests document the simplified policy and identity mappings.
@@ -523,9 +552,10 @@ per identity, expired after 60 absent frames). No histories enter tracking algor
 selection and evaluation. `display=False` suppresses only the live window; JSON CLI output also
 suppresses the window. Each sequence retains the existing tracking/replay/metric artifacts;
 visual runs add `compiled.avi` and `annotated.mp4`. Root JSON/CSV summaries contain per-sequence
-results without averaging percentages, and metadata records settings, manifest/model hashes,
+results without averaging percentages; class-aware runs use pooled metric columns and add
+`per_class.csv` for per-sequence/class scores. Metadata records settings, manifest/model hashes,
 and completion status. Cancellation skips the interrupted sequence's metrics and stops the batch.
-The evaluator remains MLX's existing MOT evaluator, not an implementation of official dataset
+Evaluation remains MLX's tracking protocol, not an implementation of official dataset
 protocols or crowd-region suppression. Input, codec, annotation, and filesystem failures are
 reported as contextual `MLXUserError` instances. `track run` remains compatible.
 

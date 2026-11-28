@@ -26,7 +26,7 @@ Start with a shared-layer guide or select a task-specific package:
 | `mlx.core` | Shared workflow infrastructure and contracts | [Core infrastructure](core.md) |
 | `mlx.modes` | Task selection and shared workflow conventions | [Workflow modes](modes.md) |
 | `mlx.modes.object_detection` | Provider-neutral detection, Ultralytics/LibreYOLO integrations, and tracking | [Object detection](./object_detection/README.md) |
-| `mlx.modes.object_detection.tracking` | Tracking, MOT benchmarking, and replay export | [Tracking](../TRACKING.md), [custom trackers](../CUSTOM_TRACKING.md) |
+| `mlx.modes.object_detection.tracking` | Tracking, MOT benchmarking, and replay export | [Tracking](../TRACKING.md), [custom trackers](../CUSTOM_TRACKING.md), [evaluation formats](tracking-evaluation.md) |
 | `mlx.modes.image_classification` | Image-classification workflows for one-shot and standard classifiers | [Image classification](./image_classification/README.md) |
 | `mlx.modes.image_recognition_oc` | Normal-only still-image one-class recognition with replaceable backbones and SageMaker execution | [One-class image recognition](./image_recognition_oc/README.md), [AWS execution](./image_recognition_oc/aws-sagemaker.md) |
 | `mlx.modes.video_anomaly_detection` | Normal-only clip-native 3D CNN, Deep SVDD, and sequential SageMaker workflows | [Video anomaly detection](./video_anomaly_detection/README.md), [AWS training](./video_anomaly_detection/aws-sagemaker-training.md) |

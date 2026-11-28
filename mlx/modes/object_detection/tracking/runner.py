@@ -7,6 +7,7 @@ from mlx.core.exceptions import MLXUserError
 from mlx.core.commands import NullWorkflowReporter
 from mlx.modes.object_detection.presentation import RichWorkflowReporter
 from mlx.modes.object_detection.streaming import OpenCVFrameSink
+from mlx.modes.object_detection.tracking.evaluate import EvaluateTracking
 from mlx.modes.object_detection.tracking.benchmark import BenchmarkTrackingDataset
 from mlx.modes.object_detection.tracking.class_aware import (
     ExportMOTFromClassAwareTracking,
@@ -31,6 +32,24 @@ def run_tracking(config: dict[str, Any]):
     action = config.get("action") or "run"
     is_json = config.get("output_format") == "json"
     reporter = NullWorkflowReporter() if is_json else RichWorkflowReporter()
+    if action == "evaluate":
+        if not config.get("tracking_jsonl") or not config.get("ground_truth") or not config.get("output_path"):
+            raise MLXUserError("Tracking evaluation requires --tracking-jsonl, --ground-truth, and --output.")
+        if config.get("track_class_ids"):
+            raise MLXUserError("Offline evaluation uses all saved predictions; --track-class-id applies to run or export-mot.")
+        result = EvaluateTracking(
+            predictions_path=Path(config["tracking_jsonl"]).expanduser(),
+            ground_truth_path=Path(config["ground_truth"]).expanduser(),
+            output_path=Path(config["output_path"]).expanduser() / "metrics.json",
+            frame_count=config.get("frame_count"),
+            evaluation_mode=config.get("evaluation_mode", "class-agnostic"),
+            ground_truth_format=config.get("ground_truth_format") or "mot",
+            class_map_path=Path(config["class_map"]).expanduser() if config.get("class_map") else None,
+            iou_threshold=config.get("benchmark_iou", 0.5), overwrite=bool(config.get("overwrite", False)),
+        ).execute()
+        if not is_json:
+            print_tracking_benchmark(result)
+        return result.to_dict() if is_json else result
     if action == "build-dataset":
         if not config.get("dataset_path") or not config.get("output_path"):
             raise MLXUserError("Tracking dataset preparation requires --dataset SOURCE and --output DESTINATION.")
@@ -99,5 +118,5 @@ def run_tracking(config: dict[str, Any]):
         return result
     raise MLXUserError(
         f"Unsupported action '{action}' for track. Available actions: "
-        "benchmark, build-dataset, export-mot, ls-trackers, run."
+        "benchmark, build-dataset, evaluate, export-mot, ls-trackers, run."
     )

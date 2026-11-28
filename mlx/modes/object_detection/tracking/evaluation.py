@@ -106,65 +106,13 @@ class BenchmarkMOTTracking:
         ground_truth: tuple[MOTRecord, ...],
         predictions: tuple[MOTRecord, ...],
     ) -> TrackingBenchmarkResult:
-        mm = require_motmetrics()
-
-        ground_truth_by_frame = _group_by_frame(ground_truth)
-        predictions_by_frame = _group_by_frame(predictions)
-        max_frame = max(
-            max(ground_truth_by_frame, default=0),
-            max(predictions_by_frame, default=0),
-            self.processed_frames or 0,
-        )
-        accumulator = mm.MOTAccumulator(auto_id=False)
-        for frame_id in range(1, max_frame + 1):
-            frame_ground_truth = ground_truth_by_frame.get(frame_id, ())
-            frame_predictions = predictions_by_frame.get(frame_id, ())
-            distances = _iou_distance_matrix(
-                frame_ground_truth,
-                frame_predictions,
-                threshold=self.iou_threshold,
-            )
-            accumulator.update(
-                [record.track_id for record in frame_ground_truth],
-                [record.track_id for record in frame_predictions],
-                distances,
-                frameid=frame_id,
-            )
-
-        metric_names = (
-            "num_frames",
-            "num_objects",
-            "num_matches",
-            "num_false_positives",
-            "num_misses",
-            "num_switches",
-            "mota",
-            "motp",
-            "idf1",
-            "precision",
-            "recall",
-        )
-        summary = mm.metrics.create().compute(
-            accumulator,
-            metrics=list(metric_names),
-            name="tracking",
+        frames = max(self.processed_frames or 0,
+                     max((r.frame_id for r in ground_truth + predictions), default=0))
+        accumulator = build_tracking_accumulator(ground_truth, predictions, frames, self.iou_threshold)
+        summary = require_motmetrics().metrics.create().compute(
+            accumulator, metrics=list(TRACKING_METRICS), name="tracking",
         ).loc["tracking"]
-        raw_motp = float(summary["motp"])
-        motp = 1.0 - raw_motp if math.isfinite(raw_motp) else math.nan
-        return TrackingBenchmarkResult(
-            frames=int(summary["num_frames"]),
-            ground_truth_objects=int(summary["num_objects"]),
-            predictions=len(predictions),
-            matches=int(summary["num_matches"]),
-            false_positives=int(summary["num_false_positives"]),
-            misses=int(summary["num_misses"]),
-            id_switches=int(summary["num_switches"]),
-            mota=float(summary["mota"]),
-            motp=motp,
-            idf1=float(summary["idf1"]),
-            precision=float(summary["precision"]),
-            recall=float(summary["recall"]),
-        )
+        return tracking_metrics_result(summary, len(predictions), frames)
 
     def _write_result(self, result: TrackingBenchmarkResult) -> None:
         temporary_path = self.output_path.with_name(f".{self.output_path.name}.tmp")
@@ -216,3 +164,32 @@ def _record_iou(first: MOTRecord, second: MOTRecord) -> float:
     intersection = max(0.0, right - left) * max(0.0, bottom - top)
     union = first.width * first.height + second.width * second.height - intersection
     return intersection / union if union > 0.0 else 0.0
+
+
+TRACKING_METRICS = (
+    "num_frames", "num_objects", "num_matches", "num_false_positives", "num_misses",
+    "num_switches", "mota", "motp", "idf1", "precision", "recall",
+)
+
+
+def build_tracking_accumulator(ground_truth, predictions, frames: int, iou_threshold: float):
+    accumulator = require_motmetrics().MOTAccumulator(auto_id=False)
+    expected, actual = _group_by_frame(ground_truth), _group_by_frame(predictions)
+    for frame_id in range(1, frames + 1):
+        gt, pred = expected.get(frame_id, ()), actual.get(frame_id, ())
+        accumulator.update(
+            [r.track_id for r in gt], [r.track_id for r in pred],
+            _iou_distance_matrix(gt, pred, threshold=iou_threshold), frameid=frame_id,
+        )
+    return accumulator
+
+
+def tracking_metrics_result(summary, predictions: int, frames: int) -> TrackingBenchmarkResult:
+    raw_motp = float(summary["motp"])
+    return TrackingBenchmarkResult(
+        frames=frames, ground_truth_objects=int(summary["num_objects"]), predictions=predictions,
+        matches=int(summary["num_matches"]), false_positives=int(summary["num_false_positives"]),
+        misses=int(summary["num_misses"]), id_switches=int(summary["num_switches"]),
+        mota=float(summary["mota"]), motp=1.0 - raw_motp if math.isfinite(raw_motp) else math.nan,
+        idf1=float(summary["idf1"]), precision=float(summary["precision"]), recall=float(summary["recall"]),
+    )

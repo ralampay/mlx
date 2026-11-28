@@ -8,7 +8,7 @@ from pathlib import Path
 
 from mlx.core.exceptions import MLXUserError
 from mlx.core.streaming import FrameSourceMetadata, OpenCVFrameSource
-from mlx.modes.object_detection.tracking.evaluation import load_mot_ground_truth
+from mlx.modes.object_detection.tracking.ground_truth import read_tracking_ground_truth, read_class_map
 
 
 @dataclass(frozen=True)
@@ -24,6 +24,8 @@ class TrackingSequence:
     width: int
     height: int
     frame_indices: tuple[int, ...]
+    ground_truth_format: str = "mot"
+    class_map: Path | None = None
 
     @property
     def key(self) -> str:
@@ -83,11 +85,17 @@ def load_tracking_sequence(path: Path) -> TrackingSequence:
                 raise ValueError("Image sequence frame count does not match its manifest.")
         elif not media.is_file():
             raise ValueError("Sequence video is not a file.")
-        records = load_mot_ground_truth(gt)
-        if max(row.frame_id for row in records) > len(indices):
+        gt_format = data.get("ground_truth_format", "mot")
+        class_map = _relative_file(path.parent, data["class_map"]) if data.get("class_map") else None
+        if class_map is not None:
+            read_class_map(class_map)
+        records = read_tracking_ground_truth(gt, gt_format)
+        if gt_format == "mot" and not records:
+            raise ValueError("Ground-truth MOT file contains no evaluable rows.")
+        if max((row.frame_id for row in records), default=0) > len(indices):
             raise ValueError("Ground truth extends beyond the selected frames.")
         return TrackingSequence(path.parent, data["dataset"], data["split"], data["name"],
-                                media, kind, gt, fps, width, height, indices)
+                                media, kind, gt, fps, width, height, indices, gt_format, class_map)
     except (OSError, ValueError, TypeError, KeyError) as exc:
         raise MLXUserError(f"Invalid tracking manifest '{path}': {exc}") from exc
 

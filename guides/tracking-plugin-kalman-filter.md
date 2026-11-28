@@ -1199,3 +1199,45 @@ MLX's internal tracking classes.
 
 See also [the MLX tracker extension tutorial](../docs/tutorials/adding-a-tracker.md) and
 [the canonical architecture](../ARCHITECTURE.md).
+
+### Run with MLX
+
+After completing Steps 1–6, run the commands below from your
+`custom-tracking-kalman-filter/` project directory. MLX, its LibreYOLO integration,
+and your plugin must be installed in this project's virtual environment as shown
+in Step 4. Replace the model and video placeholders with existing files; the guide
+does not generate a detector checkpoint or a video.
+
+Activate the environment and inspect the CLI options:
+
+```bash
+source .venv/bin/activate
+python -m mlx --mode track --help
+```
+
+Run your custom tracker on a video using CPU inference:
+
+```bash
+python -m mlx --mode track --action run \
+  --provider libreyolo \
+  --model-path "/path/to/detector.pt" \
+  --file-path "/path/to/video.mp4" \
+  --device cpu --confidence 0.25 \
+  --tracker custom_tracking.mlx_plugins.kalman:KalmanIoUTracker \
+  --tracker-config configs/kalman.json \
+  --output ./tracking-output-kalman-filter \
+  --no-display
+```
+
+The `--tracker` reference selects the class you built, and `--tracker-config` loads
+its constructor settings. Use a supported LibreYOLO checkpoint for `--model-path`.
+The Kalman plugin uses bounding-box detections and needs no appearance encoder;
+MLX still runs the detector on each video frame.
+
+On success, `tracking-output-kalman-filter/` contains `tracks.jsonl`, `tracks.txt`,
+`replay.json`, and `replay.html`. Open `replay.html` in a browser to inspect the
+trajectories. Initial tentative tracks and lost predictions are not saved as
+confirmed observations. Remove `--no-display` to show the live tracking window.
+For another run, choose a fresh `--output` directory; add `--overwrite` only when
+you intend to replace the previous output. See [Step 8](#step-8-track-a-real-video-through-mlx)
+for output details and optional evaluation.

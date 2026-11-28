@@ -1,5 +1,130 @@
 # Build an external Kalman filter plugin for MLX
 
+## Objectives
+
+By the end of this guide, you will be able to:
+
+- Explain how this tracker matches detections and preserves identities across frames.
+- Build an external plugin with algorithm code separated from MLX input/output conversion.
+- Install and load the plugin, configure it, and verify its behavior with synthetic tests.
+- Run tracking from Python or the CLI and distinguish observed tracks from predictions.
+- Reset sessions safely and recognize the algorithm's limitations.
+
+## Theory
+
+### Detections, tracks, and observations
+
+A **detection** describes an object found in one image (a **frame**). Its **bounding
+box** uses pixel coordinates `xyxy = (left, top, right, bottom)`. A **class ID** says
+what kind of object it is; a **label** is the readable name. **Confidence** is the
+detector's score, between 0 and 1 here, not a guarantee that the detection is correct.
+A **track ID** instead identifies one object across frames: two cars share a class
+but should have different track IDs. An **observation** is a detection accepted by
+the tracker; a predicted position during a missed detection is not a new observation.
+
+### MLX and plugin responsibilities
+
+A **plugin** is a separately installed class that MLX loads by `module:ClassName`.
+A **contract** describes the inputs and outputs the class must support. Here that
+means `update(*, frame_index, detections, frame=None)` and `reset()`. The
+**boundary** is where the plugin translates MLX values into algorithm-owned values
+and back. Keeping that conversion separate lets the algorithm change independently.
+
+```mermaid
+flowchart LR
+    Workflow["MLX workflow"] -->|"Frame index, detections, optional image"| Plugin["External plugin boundary"]
+    Plugin -->|"Validated observations"| Algorithm["Algorithm and track state"]
+    Algorithm -->|"Track snapshots"| Plugin
+    Plugin -->|"TrackingFrameResult"| Workflow
+    Workflow -->|"Observed confirmed tracks"| Output["MLX output writers"]
+```
+
+*MLX coordinates frames and writes results; the plugin owns tracking state.* The
+algorithm returns **snapshots**, values that cannot be changed after creation.
+`TrackingFrameResult` groups those snapshots for a frame. Output writers save only
+confirmed tracks observed in that frame, not positions predicted during a miss.
+
+A **session** is one independent tracking run. Its frame index advances once per
+frame, including empty frames; these examples start at 1 and assume equal time
+intervals. `reset()` clears track state and restarts IDs for another session. A
+failed update may already have changed state, so reset before reusing the tracker.
+The caller owns images and other resources; resetting a plugin does not close a
+camera or an output file.
+
+### Motion prediction and correction
+
+A **Kalman filter** estimates an object's box from motion and noisy detections.
+Its **state** is `[cx, cy, width, height, vx, vy, vwidth, vheight]`: box center and
+size followed by their changes per frame (**velocities**). **Constant velocity**
+means the next prediction adds one frame of velocity to the current geometry.
+
+For example, a box centered at `(20, 30)` with size `(10, 8)` and horizontal
+velocity `2` predicts center `(22, 30)` next frame, or `xyxy = (17, 26, 27, 34)`.
+If the detector instead reports center `(23, 30)`, the horizontal **residual**
+(observation minus prediction) is `1`. **Correction** moves the estimate toward
+that observation; it does not automatically replace the estimate with it.
+
+**Covariance** (`P`) represents uncertainty in the state. **Process noise** (`Q`)
+allows for imperfect motion, and **measurement noise** (`R`) represents uncertain
+detections. Prediction uses `x = F x` and `P = F P Fᵀ + Q`: `x` is the state,
+`F` advances motion, and `Fᵀ` is its transpose. `H` selects the observable box
+coordinates from the state. The **Kalman gain** weights the residual according to
+these uncertainties. The **Joseph covariance update** is a numerically stable
+way of updating uncertainty after correction. This example fixes `Q` and `R`;
+detector confidence does not change them.
+
+```mermaid
+flowchart LR
+    State["Previous box and velocity"] -->|"Predict one frame"| Prediction["Predicted box and uncertainty"]
+    Prediction -->|"Candidate boxes"| Match["Associate detections"]
+    Detections["Current detections"] -->|"Observed boxes"| Match
+    Match -->|"Matched observation"| Correct["Correct box and uncertainty"]
+    Match -->|"No match"| Missing["Keep prediction and count miss"]
+```
+
+*Predict first, decide which detection belongs to the track, then correct only
+matched tracks.* Prediction alone cannot decide an object's identity.
+
+### Association by class and overlap
+
+**Association** assigns current detections to existing tracks. **Intersection over
+union (IoU)** is overlap area divided by combined area, from 0 (no overlap) to 1
+(identical boxes). This example's **gate** rejects pairs from different classes or
+below `iou_threshold`. **Hungarian assignment** chooses one-to-one matches across
+all remaining pairs. A **cost matrix** stores how undesirable each pairing is;
+valid pairs cost `1 - IoU`. **Dummy unmatched columns** let a track stay unmatched
+instead of forcing an invalid pairing. The chosen penalties maximize valid match
+count first, then favor greater overlap. Similar-looking nearby objects can still
+exchange IDs because this tracker does not inspect image appearance.
+
+### Track lifecycle
+
+A **tentative** track is not yet trusted; it becomes **confirmed** after `min_hits`
+consecutive observations. A confirmed track is reported as **lost** when no
+observation matches it. **Expiry** removes a track after more than `max_age`
+consecutive misses. These names describe lifecycle, not the detector's confidence.
+
+```mermaid
+flowchart LR
+    New["Unmatched detection"] -->|"min_hits greater than 1"| Tentative["Tentative"]
+    New -->|"min_hits equals 1"| Confirmed["Confirmed and observed"]
+    Tentative -->|"Enough consecutive observations"| Confirmed
+    Tentative -->|"Miss within max_age; streak resets"| Tentative
+    Tentative -->|"Misses exceed max_age"| Expired["Expired"]
+    Confirmed -->|"Miss within max_age"| Lost["Lost"]
+    Confirmed -->|"Misses exceed max_age"| Expired
+    Lost -->|"Matched observation"| Confirmed
+    Lost -->|"Misses exceed max_age"| Expired
+```
+
+*Confirmation requires evidence; a short gap can preserve identity.* Unlike the
+Deep SORT example, a tentative track here can survive a miss, but its confirmation
+streak restarts. Confirmation, once earned, is retained until expiry or reset.
+
+## Walkthrough
+
+### Before you begin
+
 **You do not need to fork MLX or add files inside its source tree.** In this guide you
 create your own Python project, install it into the same environment as MLX, and tell
 MLX the import path of your class. MLX already contains the plugin loader, tracking
@@ -23,7 +148,23 @@ Only replace paths explicitly marked as placeholders. For the other tracker guid
 use its own project directory and virtual environment; both examples use the package
 name `custom_tracking`, so do not install both separate projects into one environment.
 
-## Step 1: Create your project outside MLX
+### Theory to practice
+
+Use this map to find where each Theory concept is applied. The code explanations
+link back to Theory and identify the corresponding files and inline markers.
+
+| Theory concepts | Walkthrough application |
+| --- | --- |
+| [Detections, frames, observations, xyxy boxes, class IDs, labels, confidence, and track IDs](#detections-tracks-and-observations) | [K01: Observation validation](#k01-observation-validation) |
+| [Plugin loading, contract, boundary conversion, immutable snapshots, and TrackingFrameResult](#mlx-and-plugin-responsibilities) | [K02: MLX value conversion](#k02-mlx-value-conversion) |
+| [Sessions, frame indices, empty frames, equal intervals, reset, failure recovery, and resource ownership](#mlx-and-plugin-responsibilities) | [K10: Per-frame execution](#k10-per-frame-execution) |
+| [Confirmed-observation output versus predicted positions](#mlx-and-plugin-responsibilities) | [K07: Correction and lifecycle](#k07-correction-and-lifecycle) |
+| [State, center and size, velocity, constant-velocity prediction, and coordinate conversion](#motion-prediction-and-correction) | [K03: Filter state and coordinates](#k03-filter-state-and-coordinates) |
+| [Residual, correction, covariance P, process noise Q, measurement noise R, F, H, transpose, Kalman gain, and Joseph update](#motion-prediction-and-correction) | [K04: Prediction and correction](#k04-prediction-and-correction) |
+| [Association, IoU, class/overlap gating, Hungarian assignment, cost matrix, and dummy unmatched columns](#association-by-class-and-overlap) | [K06: Class-aware assignment](#k06-class-aware-assignment) |
+| [Tentative, confirmed, lost, expiry, min_hits, max_age, and consecutive-hit streak](#track-lifecycle) | [K07: Correction and lifecycle](#k07-correction-and-lifecycle) |
+
+### Step 1: Create your project outside MLX
 
 Start in the directory containing your existing MLX checkout. The commands below assume
 that checkout is named `mlx`. Choose a new, empty project directory so you do not overwrite
@@ -43,7 +184,7 @@ Keep this terminal open. Run the remaining commands from `custom-tracking-kalman
 this virtual environment activated. On another day, return to this directory and run
 `source .venv/bin/activate` again before using the plugin.
 
-## Step 2: Create the folders
+### Step 2: Create the folders
 
 ```bash
 mkdir -p src/custom_tracking/components src/custom_tracking/mlx_plugins configs tests examples
@@ -77,7 +218,7 @@ custom-tracking-kalman-filter/
 outputs. `configs/` holds constructor settings. `tests/` checks the plugin without a
 detector, and `examples/` gives you a runnable Python entrypoint.
 
-## Step 3: Add the files
+### Step 3: Add the files
 
 The [code walkthrough](#code-walkthrough) explains the numbered inline markers
 in these files, from input validation through session cleanup.
@@ -89,7 +230,7 @@ There are no files to create or edit in the `mlx/` checkout.
 
 **File 1 of 14.** This tells pip how to install your package and its dependencies. MLX itself is installed separately in Step 4.
 
-### File: `pyproject.toml`
+#### File: `pyproject.toml`
 
 ```toml
 [build-system]
@@ -111,7 +252,7 @@ where = ["src"]
 
 **File 2 of 14.** Save this file exactly as shown.
 
-### File: `src/custom_tracking/__init__.py`
+#### File: `src/custom_tracking/__init__.py`
 
 ```python
 """Standalone tracking plugin package."""
@@ -119,7 +260,7 @@ where = ["src"]
 
 **File 3 of 14.** Save this file exactly as shown.
 
-### File: `src/custom_tracking/components/__init__.py`
+#### File: `src/custom_tracking/components/__init__.py`
 
 ```python
 """Standalone tracking plugin package."""
@@ -127,7 +268,7 @@ where = ["src"]
 
 **File 4 of 14.** Save this file exactly as shown.
 
-### File: `src/custom_tracking/mlx_plugins/__init__.py`
+#### File: `src/custom_tracking/mlx_plugins/__init__.py`
 
 ```python
 """Standalone tracking plugin package."""
@@ -135,7 +276,7 @@ where = ["src"]
 
 **File 5 of 14.** Internal observations and snapshots keep the tracking components independent of MLX.
 
-### File: `src/custom_tracking/components/observations.py`
+#### File: `src/custom_tracking/components/observations.py`
 
 ```python
 from dataclasses import dataclass
@@ -172,7 +313,7 @@ class Snapshot:
 
 **File 6 of 14.** This is the shared conversion boundary between your components and MLX data types.
 
-### File: `src/custom_tracking/mlx_plugins/boundary.py`
+#### File: `src/custom_tracking/mlx_plugins/boundary.py`
 
 ```python
 from mlx.modes.object_detection.tracking import (
@@ -205,7 +346,7 @@ def frame_result(index, snapshots):
 
 **File 7 of 14.** The filter predicts bounding-box motion and corrects it using matched observations.
 
-### File: `src/custom_tracking/components/kalman.py`
+#### File: `src/custom_tracking/components/kalman.py`
 
 ```python
 import numpy as np
@@ -251,7 +392,7 @@ class BoxFilter:
 
 **File 8 of 14.** This component matches detections to predictions and manages track lifetimes.
 
-### File: `src/custom_tracking/components/kalman_tracker.py`
+#### File: `src/custom_tracking/components/kalman_tracker.py`
 
 ```python
 from dataclasses import dataclass, replace
@@ -350,7 +491,7 @@ class KalmanTracker:
 
 **File 9 of 14.** This is the `KalmanIoUTracker` class MLX will import. Its constructor accepts the algorithm-specific settings in the JSON file.
 
-### File: `src/custom_tracking/mlx_plugins/kalman.py`
+#### File: `src/custom_tracking/mlx_plugins/kalman.py`
 
 ```python
 from mlx.core.exceptions import MLXUserError
@@ -382,7 +523,7 @@ class KalmanIoUTracker:
 
 **File 10 of 14.** These keys are passed to your tracker constructor. Do not put detector paths or video paths here; those are MLX workflow arguments.
 
-### File: `configs/kalman.json`
+#### File: `configs/kalman.json`
 
 ```json
 {
@@ -394,7 +535,7 @@ class KalmanIoUTracker:
 
 **File 11 of 14.** These synthetic tests exercise identities, missed observations, class isolation, and reset.
 
-### File: `tests/test_plugin.py`
+#### File: `tests/test_plugin.py`
 
 ```python
 from dataclasses import FrozenInstanceError
@@ -528,7 +669,7 @@ def test_motion_filter_can_be_replaced_independently():
 
 **File 12 of 14.** This complete script runs the plugin on synthetic observations without loading a detector. Run it in Step 7.
 
-### File: `examples/run_observations.py`
+#### File: `examples/run_observations.py`
 
 ```python
 from pathlib import Path
@@ -561,7 +702,7 @@ finally:
 
 **File 13 of 14.** This optional-use factory lets dataset benchmarks construct a fresh tracker per sequence. Save it now; it will be exercised by the tests even if you do not run a dataset benchmark.
 
-### File: `examples/session_factory.py`
+#### File: `examples/session_factory.py`
 
 ```python
 from mlx.modes.object_detection.tracking import RunTrackingVideo
@@ -578,13 +719,13 @@ def make_session_factory():
 
 **File 14 of 14.** This makes the example helpers importable from the project directory for the benchmark command and tests.
 
-### File: `examples/__init__.py`
+#### File: `examples/__init__.py`
 
 ```python
 """Runnable examples and composition helpers for this standalone project."""
 ```
 
-## Step 4: Install MLX and your plugin into the same environment
+### Step 4: Install MLX and your plugin into the same environment
 
 You are still in `custom-tracking-kalman-filter/`, and `.venv` is active. With the sibling
 checkout layout from Step 1, copy and run:
@@ -603,7 +744,7 @@ The second command installs **your** package. `-e` means edits to its Python fil
 visible without reinstalling. After changing dependencies in `pyproject.toml`, rerun
 that second command. No `PYTHONPATH` changes or copying files into site-packages are needed.
 
-## Step 5: Verify MLX can load your class
+### Step 5: Verify MLX can load your class
 
 Copy this complete command into the same terminal:
 
@@ -631,7 +772,7 @@ and rerun `python -m pip install -e '.[test]'` from the project directory. If ML
 cannot be imported, check the checkout path used in Step 4. Always use the same `python`
 for installation and execution.
 
-## Step 6: Run the synthetic tests
+### Step 6: Run the synthetic tests
 
 ```bash
 python -m pytest -q tests
@@ -641,7 +782,7 @@ Expected result: **8 passed**. These tests require no detector checkpoint, datas
 GPU, or video. They test the Kalman motion model as well as the tracking lifecycle.
 Resolve any failures before continuing to a real video.
 
-## Step 7: Run the Python example without a detector
+### Step 7: Run the Python example without a detector
 
 You already saved the script in Step 3. Run:
 
@@ -663,7 +804,7 @@ own observations and call `command.execute(...)` once per frame, including empty
 Create the algorithm **once before the loop** so identities persist. The script resets
 it in `finally` when the session ends. Detection acquisition remains separate from tracking.
 
-## Step 8: Track a real video through MLX
+### Step 8: Track a real video through MLX
 
 You now need an existing supported LibreYOLO `.pt` checkpoint and a video. The synthetic
 steps do not create either file. In the command below, replace `/path/to/detector.pt`
@@ -696,7 +837,7 @@ For evaluation, install the MLX `tracking` extra and supply a matching MOT groun
 file with `--ground-truth`. Compare IDF1, identity switches, and runtime on representative
 video; the synthetic tests do not establish tracking accuracy.
 
-## Step 9: Change your algorithm without editing MLX
+### Step 9: Change your algorithm without editing MLX
 
 Edit files under your project's `src/custom_tracking/`, adjust `configs/kalman.json`,
 rerun the tests, and launch MLX again. Do not edit MLX's registry or CLI. An installed
@@ -711,8 +852,9 @@ If launching from a different directory, use absolute paths for `--tracker-confi
 video, checkpoint, and output. Paths inside JSON are also relative to the process working
 directory. Your Python class remains importable because you installed the package.
 
-## Code walkthrough
- Read these sections alongside the complete files in Step 3. Each heading has a matching
+### Code walkthrough
+
+Read these sections alongside the complete files in Step 3. Each heading has a matching
 inline comment marker (for example, `# [K01]`) in the code above; search for that marker
 to find the implementation without relying on line numbers. The markers are ordinary
 Python comments and can stay in your copied project. Packaging and JSON configuration
@@ -730,14 +872,26 @@ remain as shown in Step 3; JSON does not support comments.
 - [K10: Per-frame execution](#k10-per-frame-execution)
 - [K11: Independent benchmark sessions](#k11-independent-benchmark-sessions)
 
-### K01: Observation validation
+#### K01: Observation validation
+
+Theory connection: [Detections tracks and observations](#detections-tracks-and-observations).
 
 `components/observations.py` defines the internal data contract.
 `Observation.__post_init__` rejects nonfinite coordinates, nonpositive box area, invalid
 confidence, and invalid class IDs. `Snapshot` carries identity and lifecycle values
 without exposing mutable tracker state. Neither type imports MLX or a detector provider.
 
-### K02: MLX value conversion
+Here `box`, `score`, `class_id`, and `label` carry Theory's bounding box, confidence,
+class ID, and readable name. Track identity is assigned later, independently of the
+class ID, so multiple objects of the same class can be tracked separately.
+
+#### K02: MLX value conversion
+
+Theory connection: [MLX and plugin responsibilities](#mlx-and-plugin-responsibilities).
+
+Step 5 loads the plugin by `module:ClassName`; this conversion code implements
+the input/output part of that contract. The returned `TrackingFrameResult` contains
+immutable snapshots, so consumers cannot mutate the tracker through a result.
 
 `mlx_plugins/boundary.py` converts MLX boxes to pixel-space `xyxy` tuples.
 `validate_index` requires consecutive calls starting at 1, so an empty detection frame
@@ -746,7 +900,9 @@ missing track is `LOST`, an observed confirmed track is `CONFIRMED`, and an unco
 track is `TENTATIVE`. It preserves confidence, class, label, and last-observed frame;
 the writer decides export eligibility.
 
-### K03: Filter state and coordinates
+#### K03: Filter state and coordinates
+
+Theory connection: [Motion prediction and correction](#motion-prediction-and-correction).
 
 `components/kalman.py` stores center, size, and their velocities in `x`. `measurement`
 converts `xyxy` to center/size. `f` advances position and size by one velocity step; `h`
@@ -754,14 +910,25 @@ selects the four measured values. `p` represents state uncertainty, `q` process 
 and `r` measurement noise. Large initial velocity uncertainty lets observations teach
 motion. `box()` clamps width/height positive and converts back to `xyxy`.
 
-### K04: Prediction and correction
+The numerical example in Theory follows `measurement()` and `box()`: center `(22, 30)`
+with size `(10, 8)` converts to `(17, 26, 27, 34)`. The upper-right block of `f`
+adds velocity once per update, implementing the equal-frame-interval assumption.
+
+#### K04: Prediction and correction
+
+Theory connection: [Motion prediction and correction](#motion-prediction-and-correction).
 
 `BoxFilter.predict` applies `F x` and propagates covariance with `F P Fᵀ + Q`. `update`
 compares the matched measurement with the prediction, solves for the Kalman gain, and
 corrects `x`. The Joseph covariance update reduces numerical loss of symmetry. Detector
 confidence remains metadata; it does not scale measurement noise in this example.
 
-### K05: Track state and configuration
+`residual` is the observed box geometry minus `h @ x`; `gain` decides how much
+of that difference corrects the state. The lowercase `f`, `h`, `p`, `q`, and `r`
+in the file correspond to Theory's `F`, `H`, `P`, `Q`, and `R`; `.T` means transpose.
+The final `a @ p @ a.T + gain @ r @ gain.T` is the Joseph covariance update.
+
+#### K05: Track state and configuration
 
 `components/kalman_tracker.py` defines the two-method `MotionFilter` protocol and
 injects `filter_factory`, allowing motion to change independently of association. Each
@@ -769,7 +936,9 @@ mutable `Track` owns a filter, identity, latest observation, total hits, consecu
 streak, and missing-frame count. The constructor validates thresholds and lifecycle
 settings. `reset` removes tracks and restarts the session ID counter.
 
-### K06: Class-aware assignment
+#### K06: Class-aware assignment
+
+Theory connection: [Association by class and overlap](#association-by-class-and-overlap).
 
 `KalmanTracker.update` first predicts every existing track and increments its missing
 count. The assignment matrix has one row per track, detection columns, and dummy
@@ -778,7 +947,14 @@ pairs cost more than unmatched choices. The penalty makes Hungarian assignment f
 largest valid match count, then the smallest total IoU distance. Empty inputs bypass
 assignment but still age tracks.
 
-### K07: Correction and lifecycle
+`linear_sum_assignment(cost)` performs Hungarian assignment. Columns after the
+real detections are the dummy unmatched choices. This association uses class and
+IoU only: changing `iou_threshold` changes the overlap gate but cannot add appearance
+evidence to distinguish similar nearby objects.
+
+#### K07: Correction and lifecycle
+
+Theory connection: [MLX and plugin responsibilities](#mlx-and-plugin-responsibilities), [Track lifecycle](#track-lifecycle).
 
 Matched tracks receive corrected geometry and current detection metadata. A match
 immediately after the preceding frame extends the streak; recovery after a gap starts a
@@ -787,7 +963,13 @@ reached. Unmatched streaks reset, tracks with `missing > max_age` expire, and un
 detections create new IDs. The returned tuple contains snapshots of all surviving
 tracks, including temporarily missing ones.
 
-### K08: Plugin entrypoint and errors
+The boundary reports a confirmed snapshot with nonzero `missing` as lost. In Step 8,
+MLX output writers save only confirmed snapshots observed in that frame; a predicted
+box during a miss is still useful in memory but is not a saved observation. With
+`min_hits=1`, construction confirms immediately; otherwise a tentative miss resets
+the streak without immediate deletion unless `max_age` is exceeded.
+
+#### K08: Plugin entrypoint and errors
 
 `mlx_plugins/kalman.py` forwards constructor options to `KalmanTracker`. `update`
 validates the frame index, converts all detections before calling the core, advances its
@@ -796,7 +978,7 @@ index, and converts snapshots to `TrackingFrameResult`. It translates `ValueErro
 unused. `reset` clears both core state and the plugin index. A failed update is not a
 transactional rollback; reset before reuse.
 
-### K09: Synthetic contract tests
+#### K09: Synthetic contract tests
 
 `tests/test_plugin.py` uses synthetic boxes and lightweight collaborators to test the
 public plugin contract. The lifecycle test follows an ID from tentative to confirmed,
@@ -805,7 +987,9 @@ Neighboring tests cover class separation, invalid inputs, frame ownership, keywo
 arguments, frame alignment, and independent sessions. These checks establish software
 behavior, not tracking accuracy on a dataset.
 
-### K10: Per-frame execution
+#### K10: Per-frame execution
+
+Theory connection: [MLX and plugin responsibilities](#mlx-and-plugin-responsibilities).
 
 `examples/run_observations.py` loads the installed class through
 `CreateTrackingAlgorithm` and the documented JSON options. `RunTrackByDetectionCommand`
@@ -815,7 +999,12 @@ Three observations exercise confirmation, then an empty update exercises loss. T
 needs no detector; the Deep SORT default encoder still needs its runtime dependencies
 and weights.
 
-### K11: Independent benchmark sessions
+Each call represents one equally spaced frame, not elapsed wall-clock time. The
+empty update advances the frame index without inventing an observation. Resetting
+in `finally` ends the session after success or failure; the caller still owns any
+images or external resources. Do not retry a failed frame without resetting.
+
+#### K11: Independent benchmark sessions
 
 `examples/session_factory.py` returns a factory that constructs a new plugin and injects
 it into `RunTrackingVideo` for each sequence. This keeps identities and histories
@@ -823,7 +1012,7 @@ separate while forwarding workflow collaborators. The Deep SORT factory shares o
 encoder across sessions; each backend and appearance gallery is new. The Kalman factory
 creates independent filters for every session.
 
-## How the example works
+### Implementation policies
 
 This guide builds a custom `KalmanIoUTracker` from small NumPy/SciPy components.
 It does not wrap MLX's internal tracker classes. A Kalman filter alone is not a complete
@@ -837,7 +1026,7 @@ Correction uses the detection residual and Kalman gain to balance motion and obs
 uncertainty. This example uses fixed process/measurement noise; detector confidence is
 metadata, not a measurement covariance. Assignment is a separate step after prediction.
 
-### Association and lifecycle policy
+#### Association and lifecycle policy
 
 Disallow cross-class and below-threshold pairs before assignment. Dummy unmatched columns
 avoid forcing invalid matches; costs prioritize the number of valid matches, then IoU.
@@ -845,7 +1034,7 @@ New tracks confirm after `min_hits` consecutive observations. Confirmed tracks b
 on a miss and can recover their ID; tracks expire after more than `max_age` misses.
 Predicted widths/heights are kept positive. CPU-only NumPy/SciPy work is sufficient.
 
-### MLX contract
+#### MLX contract
 
 The public API is `update(*, frame_index, detections, frame=None)` returning
 `TrackingFrameResult`, plus `reset()`. Each detection contains pixel-space `xyxy`,
@@ -863,12 +1052,12 @@ measurements. MLX persists only confirmed tracks observed in the current frame.
 If an update fails, stop and reset before reusing the session. Neither MLX's command frame
 counter nor arbitrary backend updates are transactional.
 
-## Working with the current MLX boundaries
+### Working with the current MLX boundaries
 
 The following points reflect the tracking structure reviewed for these guides. They are
 important when you move beyond the basic CLI example. They do not require a fork of MLX.
 
-### Keep detector configuration separate from tracker configuration
+#### Keep detector configuration separate from tracker configuration
 
 `tracker_config` is passed only to the tracking algorithm. It cannot configure LibreYOLO.
 MLX currently reconstructs detector configuration from selected `TrackingRequest` fields;
@@ -883,7 +1072,7 @@ confidence, image size, and device in the tracking request consistent with that 
 replay metadata currently comes from the tracking request, not the injected object.
 An `adapter` here is a detector feature adapter, not the tracking plugin class.
 
-### Verify the plugin contract, not just imports
+#### Verify the plugin contract, not just imports
 
 The current factory checks protocol membership, which does not validate full signatures.
 The frame command also does not reject a returned frame index that differs from its input.
@@ -895,7 +1084,7 @@ If a plugin rejects an input or fails mid-update, stop and reset the session. Do
 that frame on the same command: its counter may already have advanced, and backend state
 may have changed. A wrapper cannot promise rollback of arbitrary algorithm internals.
 
-### Give each resource an explicit owner
+#### Give each resource an explicit owner
 
 In `run_observations.py`, the caller owns the command and resets it in `finally`.
 The plugin owns track state; it does not open a camera, release caller frames, close a
@@ -910,7 +1099,7 @@ has done so. When injecting resource-owning components today, make their `releas
 create, and preserve the original error if cleanup also fails. Do not assume reset frees
 all model weights, or attach camera/storage ownership to the tracking algorithm.
 
-### Choose the per-frame command for custom storage
+#### Choose the per-frame command for custom storage
 
 `RunTrackingVideo` currently expects file artifacts and always exports replay. Its writer
 parameter is not a general database/in-memory sink interface. For a database, queue, or
@@ -919,7 +1108,7 @@ to your own storage component. Keep serialization out of the algorithm. If match
 saved-observation behavior, store only confirmed tracks whose `last_seen_frame` equals
 `result.frame_index`; a lost prediction is not a new observation.
 
-### Use a session factory for dataset benchmarks today
+#### Use a session factory for dataset benchmarks today
 
 There is currently no `algorithm_factory` argument on `BenchmarkTrackingDataset`.
 Use the `examples/session_factory.py` file from Step 3 through its existing `session_factory`
@@ -964,7 +1153,7 @@ For a separately adapted detector, pass the explicitly constructed detector to
 `BenchmarkTrackingDataset(detector=...)` as well. `real_time_results=False` avoids video
 compilation/rendering but still writes the normal tracking, evaluation, and replay files.
 
-### Compose replaceable algorithm components
+#### Compose replaceable algorithm components
 
 The Kalman example accepts `filter_factory` in Python. The factory receives an initial
 `xyxy` box and returns an object implementing `predict()` and `update(box)`, each returning
@@ -977,7 +1166,7 @@ details behind `components/`; only `mlx_plugins/` should translate MLX types. Ex
 lifecycle operations when two local algorithms need them, rather than introducing a common
 tracker base class or duplicating the whole implementation.
 
-## Refactor backlog for MLX maintainers
+### Refactor backlog for MLX maintainers
 
 These are proposed MLX runtime changes, **not APIs implemented by this guide**. The files
 above work with the current API and apply the improvements possible in an external plugin.
@@ -996,7 +1185,7 @@ artifacts while making these changes. Add portable regression tests for each bou
 Do not introduce a second generic `Track` dispatcher or force external plugins to inherit
 MLX's internal tracking classes.
 
-## Limits and troubleshooting
+### Limits and troubleshooting
 
 - Raising `iou_threshold` makes matching stricter; increasing `max_age` permits longer
   gaps but can increase incorrect reacquisition. `min_hits` trades output latency for

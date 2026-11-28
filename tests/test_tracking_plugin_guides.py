@@ -13,7 +13,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 GUIDES = ROOT / "guides"
-PROJECT_FILES = re.compile(r"### File: `([^`]+)`\n\n```\w+\n(.*?)```", re.DOTALL)
+PROJECT_FILES = re.compile(r"#### File: `([^`]+)`\n\n```\w+\n(.*?)```", re.DOTALL)
 
 
 def extract_project(path: Path, destination: Path) -> None:

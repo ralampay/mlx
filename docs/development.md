@@ -5,6 +5,7 @@ Use this guide for local setup, changing CLI behavior, and calling workflows fro
 [AGENTS.md](../AGENTS.md) defines the required implementation and review workflow.
 For a new model, tracker, loss, or metric, start with the
 [extension tutorials](tutorials/README.md).
+For standalone instructional guides, follow the [guide authoring standard](../guides/README.md).
 
 ## Set up and validate a checkout
 

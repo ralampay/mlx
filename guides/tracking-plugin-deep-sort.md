@@ -1,5 +1,131 @@
 # Build an external Deep SORT plugin for MLX
 
+## Objectives
+
+By the end of this guide, you will be able to:
+
+- Explain how this tracker matches detections and preserves identities across frames.
+- Build an external plugin with algorithm code separated from MLX input/output conversion.
+- Install and load the plugin, configure it, and verify its behavior with synthetic tests.
+- Run tracking from Python or the CLI and distinguish observed tracks from predictions.
+- Reset sessions safely and recognize the algorithm's limitations.
+
+## Theory
+
+### Detections, tracks, and observations
+
+A **detection** describes an object found in one image (a **frame**). Its **bounding
+box** uses pixel coordinates `xyxy = (left, top, right, bottom)`. A **class ID** says
+what kind of object it is; a **label** is the readable name. **Confidence** is the
+detector's score, between 0 and 1 here, not a guarantee that the detection is correct.
+A **track ID** instead identifies one object across frames: two cars share a class
+but should have different track IDs. An **observation** is a detection accepted by
+the tracker; a predicted position during a missed detection is not a new observation.
+
+### MLX and plugin responsibilities
+
+A **plugin** is a separately installed class that MLX loads by `module:ClassName`.
+A **contract** describes the inputs and outputs the class must support. Here that
+means `update(*, frame_index, detections, frame=None)` and `reset()`. The
+**boundary** is where the plugin translates MLX values into algorithm-owned values
+and back. Keeping that conversion separate lets the algorithm change independently.
+
+```mermaid
+flowchart LR
+    Workflow["MLX workflow"] -->|"Frame index, detections, optional image"| Plugin["External plugin boundary"]
+    Plugin -->|"Validated observations"| Algorithm["Algorithm and track state"]
+    Algorithm -->|"Track snapshots"| Plugin
+    Plugin -->|"TrackingFrameResult"| Workflow
+    Workflow -->|"Observed confirmed tracks"| Output["MLX output writers"]
+```
+
+*MLX coordinates frames and writes results; the plugin owns tracking state.* The
+algorithm returns **snapshots**, values that cannot be changed after creation.
+`TrackingFrameResult` groups those snapshots for a frame. Output writers save only
+confirmed tracks observed in that frame, not positions predicted during a miss.
+
+A **session** is one independent tracking run. Its frame index advances once per
+frame, including empty frames; these examples start at 1 and assume equal time
+intervals. `reset()` clears track state and restarts IDs for another session. A
+failed update may already have changed state, so reset before reusing the tracker.
+The caller owns images and other resources; resetting a plugin does not close a
+camera or an output file.
+
+### Motion and appearance
+
+Deep SORT uses both **motion prediction** (where an object may move next) and
+**appearance** (what its pixels look like). A **Kalman filter** estimates box
+position and velocity, allowing for uncertainty in motion and detections.
+**Motion gating** rejects implausible matches using that predicted uncertainty.
+The external **backend**, the library implementing Deep SORT, owns this logic.
+
+A **crop** is the image region inside a detection box. An **encoder** converts a
+crop into an **embedding**, also called a feature vector or appearance descriptor:
+a list of numbers used to compare appearance. **Cosine distance** compares vector
+directions; smaller distances indicate greater similarity. `max_cosine_distance`
+limits acceptable appearance distance. A **gallery** retains past descriptors
+for each identity; `nn_budget` bounds that history. **Association** chooses which
+detections belong to which existing tracks using the backend's motion and
+appearance matching, including its overlap-based fallback.
+
+```mermaid
+flowchart LR
+    Image["Frame and detection boxes"] -->|"Clip boxes to image"| Crops["Object crops"]
+    Crops -->|"Encode pixels"| Features["Appearance features"]
+    Previous["Previous tracks"] -->|"Kalman prediction"| Motion["Motion and uncertainty"]
+    Features -->|"Compare with gallery"| Match["Backend association within each class"]
+    Motion -->|"Gate implausible matches"| Match
+    Match -->|"Matches and misses"| Update["Update tracks and galleries"]
+```
+
+*Appearance supplies evidence beyond location; the backend combines it with motion.*
+Imagine two cars crossing: their boxes may overlap, but different visual features
+can help preserve their IDs. This is an illustration, not an accuracy guarantee.
+Similar appearances or **occlusion** (one object hiding another) can still cause
+identity mistakes. An encoder trained on unrelated images may not distinguish the
+objects in your application well enough.
+
+The default encoder is **MobileNet**, a neural network loaded **lazily**, meaning
+only when crops first arrive. It uses **BGR** channel order (blue, green, red),
+**uint8** image values (integers from 0 to 255), and CPU execution by default.
+A nonempty detection frame needs pixels; an empty frame needs no crops or encoding.
+
+### Class pools and identity mapping
+
+A **class pool** is a separate backend instance for one object class, preventing
+cross-class matches. Each backend has **local IDs**; the plugin maps each pair of
+class and local ID to a unique **session-wide ID**. All pools advance every frame,
+even when their class has no detections. They share one encoder but keep separate
+track state and galleries. Reset removes pools and galleries while retaining the
+encoder's reusable weights (the learned parameters used to compute features).
+
+### Track lifecycle
+
+A **tentative** track needs `n_init` observations to become **confirmed**; this
+example requires `n_init >= 2`. A tentative track is deleted on its first miss.
+A confirmed track without a current match is reported by the plugin as **lost**.
+It expires after more than `max_age` consecutive misses. Lost is an MLX result
+state here; the backend retains confirmation until deletion.
+
+```mermaid
+flowchart LR
+    New["Unmatched detection"] -->|"Create identity"| Tentative["Tentative"]
+    Tentative -->|"Reach n_init observations"| Confirmed["Confirmed and observed"]
+    Tentative -->|"Any miss"| Expired["Deleted or expired"]
+    Confirmed -->|"Miss within max_age"| Lost["Reported as lost by MLX"]
+    Confirmed -->|"Misses exceed max_age"| Expired
+    Lost -->|"Matched observation"| Confirmed
+    Lost -->|"Misses exceed max_age"| Expired
+```
+
+*A tentative identity is discarded quickly; a confirmed identity can survive a
+short gap.* For example, with `n_init=2` and `max_age=1`, two matched observations
+confirm a track, one miss reports it lost, and a second consecutive miss removes it.
+
+## Walkthrough
+
+### Before you begin
+
 **You do not need to fork MLX or add files inside its source tree.** In this guide you
 create your own Python project, install it into the same environment as MLX, and tell
 MLX the import path of your class. MLX already contains the plugin loader, tracking
@@ -23,7 +149,25 @@ Only replace paths explicitly marked as placeholders. For the other tracker guid
 use its own project directory and virtual environment; both examples use the package
 name `custom_tracking`, so do not install both separate projects into one environment.
 
-## Step 1: Create your project outside MLX
+### Theory to practice
+
+Use this map to find where each Theory concept is applied. The code explanations
+link back to Theory and identify the corresponding files and inline markers.
+
+| Theory concepts | Walkthrough application |
+| --- | --- |
+| [Detections, frames, observations, xyxy boxes, class IDs, labels, confidence, and track IDs](#detections-tracks-and-observations) | [D01: Observation validation](#d01-observation-validation) |
+| [Plugin loading, contract, boundary conversion, immutable snapshots, and TrackingFrameResult](#mlx-and-plugin-responsibilities) | [D02: MLX value conversion](#d02-mlx-value-conversion) |
+| [Sessions, frame indices, empty frames, equal intervals, reset, failure recovery, and resource ownership](#mlx-and-plugin-responsibilities) | [D10: Per-frame execution](#d10-per-frame-execution) |
+| [Confirmed-observation output versus predicted positions](#mlx-and-plugin-responsibilities) | [D07: Identity and snapshot mapping](#d07-identity-and-snapshot-mapping) |
+| [Motion prediction, Kalman filter, uncertainty, motion gating, backend association, and overlap fallback](#motion-and-appearance) | [D06: Class pools and backend updates](#d06-class-pools-and-backend-updates) |
+| [Appearance, encoder, MobileNet, lazy loading, domain limitations, and occlusion](#motion-and-appearance) | [D03: Lazy appearance encoder](#d03-lazy-appearance-encoder) |
+| [Crops, embeddings/feature vectors/descriptors, BGR, uint8, and empty-frame encoding](#motion-and-appearance) | [D05: Crops and feature validation](#d05-crops-and-feature-validation) |
+| [Cosine distance, max_cosine_distance, gallery, and nn_budget](#motion-and-appearance) | [D04: Backend configuration and reset](#d04-backend-configuration-and-reset) |
+| [Class pools, local IDs, session-wide IDs, shared encoder weights, and separate galleries](#class-pools-and-identity-mapping) | [D07: Identity and snapshot mapping](#d07-identity-and-snapshot-mapping) |
+| [Tentative, confirmed, lost, expiry, n_init, and max_age](#track-lifecycle) | [D09: Synthetic contract tests](#d09-synthetic-contract-tests) |
+
+### Step 1: Create your project outside MLX
 
 Start in the directory containing your existing MLX checkout. The commands below assume
 that checkout is named `mlx`. Choose a new, empty project directory so you do not overwrite
@@ -43,7 +187,7 @@ Keep this terminal open. Run the remaining commands from `custom-tracking-deep-s
 this virtual environment activated. On another day, return to this directory and run
 `source .venv/bin/activate` again before using the plugin.
 
-## Step 2: Create the folders
+### Step 2: Create the folders
 
 ```bash
 mkdir -p src/custom_tracking/components src/custom_tracking/mlx_plugins configs tests examples
@@ -76,7 +220,7 @@ custom-tracking-deep-sort/
 outputs. `configs/` holds constructor settings. `tests/` checks the plugin without a
 detector, and `examples/` gives you a runnable Python entrypoint.
 
-## Step 3: Add the files
+### Step 3: Add the files
 
 The [code walkthrough](#code-walkthrough) explains the numbered inline markers
 in these files, from input validation through session cleanup.
@@ -88,7 +232,7 @@ There are no files to create or edit in the `mlx/` checkout.
 
 **File 1 of 13.** This tells pip how to install your package and its dependencies. MLX itself is installed separately in Step 4.
 
-### File: `pyproject.toml`
+#### File: `pyproject.toml`
 
 ```toml
 [build-system]
@@ -110,7 +254,7 @@ where = ["src"]
 
 **File 2 of 13.** Save this file exactly as shown.
 
-### File: `src/custom_tracking/__init__.py`
+#### File: `src/custom_tracking/__init__.py`
 
 ```python
 """Standalone tracking plugin package."""
@@ -118,7 +262,7 @@ where = ["src"]
 
 **File 3 of 13.** Save this file exactly as shown.
 
-### File: `src/custom_tracking/components/__init__.py`
+#### File: `src/custom_tracking/components/__init__.py`
 
 ```python
 """Standalone tracking plugin package."""
@@ -126,7 +270,7 @@ where = ["src"]
 
 **File 4 of 13.** Save this file exactly as shown.
 
-### File: `src/custom_tracking/mlx_plugins/__init__.py`
+#### File: `src/custom_tracking/mlx_plugins/__init__.py`
 
 ```python
 """Standalone tracking plugin package."""
@@ -134,7 +278,7 @@ where = ["src"]
 
 **File 5 of 13.** Internal observations and snapshots keep the tracking components independent of MLX.
 
-### File: `src/custom_tracking/components/observations.py`
+#### File: `src/custom_tracking/components/observations.py`
 
 ```python
 from dataclasses import dataclass
@@ -171,7 +315,7 @@ class Snapshot:
 
 **File 6 of 13.** This is the shared conversion boundary between your components and MLX data types.
 
-### File: `src/custom_tracking/mlx_plugins/boundary.py`
+#### File: `src/custom_tracking/mlx_plugins/boundary.py`
 
 ```python
 from mlx.modes.object_detection.tracking import (
@@ -204,7 +348,7 @@ def frame_result(index, snapshots):
 
 **File 7 of 13.** This component isolates Deep SORT and shares one appearance encoder across class-specific trackers.
 
-### File: `src/custom_tracking/components/deep_sort.py`
+#### File: `src/custom_tracking/components/deep_sort.py`
 
 ```python
 from dataclasses import replace
@@ -313,7 +457,7 @@ class DeepSortBackend:
 
 **File 8 of 13.** This is the `DeepSortTracker` class MLX will import. Its constructor accepts the algorithm-specific settings in the JSON file.
 
-### File: `src/custom_tracking/mlx_plugins/deep_sort.py`
+#### File: `src/custom_tracking/mlx_plugins/deep_sort.py`
 
 ```python
 from mlx.core.exceptions import MLXUserError
@@ -356,7 +500,7 @@ class DeepSortTracker:
 
 **File 9 of 13.** These keys are passed to your tracker constructor. Do not put detector paths or video paths here; those are MLX workflow arguments.
 
-### File: `configs/deep_sort.json`
+#### File: `configs/deep_sort.json`
 
 ```json
 {
@@ -370,7 +514,7 @@ class DeepSortTracker:
 
 **File 10 of 13.** These synthetic tests exercise identities, missed observations, class isolation, and reset.
 
-### File: `tests/test_plugin.py`
+#### File: `tests/test_plugin.py`
 
 ```python
 from dataclasses import FrozenInstanceError
@@ -509,7 +653,7 @@ def test_session_factory_creates_independent_trackers():
 
 **File 11 of 13.** This complete script runs the plugin on synthetic observations without loading a detector. Run it in Step 7.
 
-### File: `examples/run_observations.py`
+#### File: `examples/run_observations.py`
 
 ```python
 from pathlib import Path
@@ -542,7 +686,7 @@ finally:
 
 **File 12 of 13.** This optional-use factory lets dataset benchmarks construct a fresh tracker per sequence. Save it now; it will be exercised by the tests even if you do not run a dataset benchmark.
 
-### File: `examples/session_factory.py`
+#### File: `examples/session_factory.py`
 
 ```python
 from mlx.modes.object_detection.tracking import RunTrackingVideo
@@ -563,13 +707,13 @@ def make_session_factory():
 
 **File 13 of 13.** This makes the example helpers importable from the project directory for the benchmark command and tests.
 
-### File: `examples/__init__.py`
+#### File: `examples/__init__.py`
 
 ```python
 """Runnable examples and composition helpers for this standalone project."""
 ```
 
-## Step 4: Install MLX and your plugin into the same environment
+### Step 4: Install MLX and your plugin into the same environment
 
 You are still in `custom-tracking-deep-sort/`, and `.venv` is active. With the sibling
 checkout layout from Step 1, copy and run:
@@ -588,7 +732,7 @@ The second command installs **your** package. `-e` means edits to its Python fil
 visible without reinstalling. After changing dependencies in `pyproject.toml`, rerun
 that second command. No `PYTHONPATH` changes or copying files into site-packages are needed.
 
-## Step 5: Verify MLX can load your class
+### Step 5: Verify MLX can load your class
 
 Copy this complete command into the same terminal:
 
@@ -616,7 +760,7 @@ and rerun `python -m pip install -e '.[test]'` from the project directory. If ML
 cannot be imported, check the checkout path used in Step 4. Always use the same `python`
 for installation and execution.
 
-## Step 6: Run the synthetic tests
+### Step 6: Run the synthetic tests
 
 ```bash
 python -m pytest -q tests
@@ -626,7 +770,7 @@ Expected result: **9 passed**. These tests require no detector checkpoint, datas
 GPU, or video. They inject deterministic features into the real pinned Deep SORT backend, so they do not load neural weights.
 Resolve any failures before continuing to a real video.
 
-## Step 7: Run the Python example without a detector
+### Step 7: Run the Python example without a detector
 
 You already saved the script in Step 3. Run:
 
@@ -648,7 +792,7 @@ own observations and call `command.execute(...)` once per frame, including empty
 Create the algorithm **once before the loop** so identities persist. The script resets
 it in `finally` when the session ends. Detection acquisition remains separate from tracking.
 
-## Step 8: Track a real video through MLX
+### Step 8: Track a real video through MLX
 
 You now need an existing supported LibreYOLO `.pt` checkpoint and a video. The synthetic
 steps do not create either file. In the command below, replace `/path/to/detector.pt`
@@ -681,7 +825,7 @@ For evaluation, install the MLX `tracking` extra and supply a matching MOT groun
 file with `--ground-truth`. Compare IDF1, identity switches, and runtime on representative
 video; the synthetic tests do not establish tracking accuracy.
 
-## Step 9: Change your algorithm without editing MLX
+### Step 9: Change your algorithm without editing MLX
 
 Edit files under your project's `src/custom_tracking/`, adjust `configs/deep_sort.json`,
 rerun the tests, and launch MLX again. Do not edit MLX's registry or CLI. An installed
@@ -696,8 +840,9 @@ If launching from a different directory, use absolute paths for `--tracker-confi
 video, checkpoint, and output. Paths inside JSON are also relative to the process working
 directory. Your Python class remains importable because you installed the package.
 
-## Code walkthrough
- Read these sections alongside the complete files in Step 3. Each heading has a matching
+### Code walkthrough
+
+Read these sections alongside the complete files in Step 3. Each heading has a matching
 inline comment marker (for example, `# [D01]`) in the code above; search for that marker
 to find the implementation without relying on line numbers. The markers are ordinary
 Python comments and can stay in your copied project. Packaging and JSON configuration
@@ -715,14 +860,26 @@ remain as shown in Step 3; JSON does not support comments.
 - [D10: Per-frame execution](#d10-per-frame-execution)
 - [D11: Independent benchmark sessions](#d11-independent-benchmark-sessions)
 
-### D01: Observation validation
+#### D01: Observation validation
+
+Theory connection: [Detections tracks and observations](#detections-tracks-and-observations).
 
 `components/observations.py` defines the internal data contract.
 `Observation.__post_init__` rejects nonfinite coordinates, nonpositive box area, invalid
 confidence, and invalid class IDs. `Snapshot` carries identity and lifecycle values
 without exposing mutable tracker state. Neither type imports MLX or a detector provider.
 
-### D02: MLX value conversion
+Here `box`, `score`, `class_id`, and `label` carry Theory's bounding box, confidence,
+class ID, and readable name. Track identity is assigned later, independently of the
+class ID, so multiple objects of the same class can be tracked separately.
+
+#### D02: MLX value conversion
+
+Theory connection: [MLX and plugin responsibilities](#mlx-and-plugin-responsibilities).
+
+Step 5 loads the plugin by `module:ClassName`; this conversion code implements
+the input/output part of that contract. The returned `TrackingFrameResult` contains
+immutable snapshots, so consumers cannot mutate the tracker through a result.
 
 `mlx_plugins/boundary.py` converts MLX boxes to pixel-space `xyxy` tuples.
 `validate_index` requires consecutive calls starting at 1, so an empty detection frame
@@ -731,7 +888,9 @@ missing track is `LOST`, an observed confirmed track is `CONFIRMED`, and an unco
 track is `TENTATIVE`. It preserves confidence, class, label, and last-observed frame;
 the writer decides export eligibility.
 
-### D03: Lazy appearance encoder
+#### D03: Lazy appearance encoder
+
+Theory connection: [Motion and appearance](#motion-and-appearance).
 
 `components/deep_sort.py` stores encoder settings without loading weights. The first
 call with crops constructs `MobileNetv2_Embedder`; later calls reuse it. `bgr=True`
@@ -739,7 +898,14 @@ matches OpenCV frames, `half=False` selects full precision, and CPU is the defau
 injected encoder contract is one finite, nonzero feature vector per crop. Empty frames
 bypass the encoder entirely.
 
-### D04: Backend configuration and reset
+The lazily created MobileNet weights determine the appearance descriptors: this wrapper
+does not train them for your objects. For crossings or occlusion, replace the injected
+encoder if needed and evaluate on representative video; the synthetic tests cannot
+establish identity accuracy or suitability for a new domain.
+
+#### D04: Backend configuration and reset
+
+Theory connection: [Motion and appearance](#motion-and-appearance).
 
 `DeepSortBackend` validates age, confirmation count, gallery budget, and cosine-distance
 threshold. `embedder=None` disables per-pool encoders because features are supplied
@@ -747,7 +913,13 @@ explicitly; `nms_max_overlap=1.0` disables backend overlap suppression. `reset` 
 class pools, snapshot mappings, and the session ID counter, while retaining the encoder
 and its loaded weights. `backend_factory` is the replaceable construction boundary.
 
-### D05: Crops and feature validation
+`max_cosine_distance` is forwarded as the appearance-distance cutoff and `nn_budget`
+as the gallery history limit. These options change what descriptors can match and
+how much past appearance is retained; they do not alter MLX detection confidence.
+
+#### D05: Crops and feature validation
+
+Theory connection: [Motion and appearance](#motion-and-appearance).
 
 `DeepSortBackend.update` requires a nonempty uint8 BGR image when detections exist. It
 clips boxes to image bounds, rejects fully outside boxes, and uses floor/ceil crop edges
@@ -756,7 +928,9 @@ The encoder runs once for the batch; its matrix must have one row per crop, posi
 feature width, finite values, and no zero-length vectors. Crops remain local to this
 call.
 
-### D06: Class pools and backend updates
+#### D06: Class pools and backend updates
+
+Theory connection: [Motion and appearance](#motion-and-appearance).
 
 Detections and embeddings are grouped by class; a backend is created only for a newly
 active class. Every existing pool receives an update, even if that class has no
@@ -765,7 +939,14 @@ backend `[left, top, width, height]`, passes features through `embeds`, and carr
 original observation through `others`. Motion and appearance association occur inside
 the backend; this wrapper does not implement that matcher.
 
-### D07: Identity and snapshot mapping
+The backend owns Kalman motion prediction, uncertainty-based motion gating, and
+appearance association with its overlap fallback. Passing `embeds=features` supplies
+the appearance evidence; calling `update_tracks` advances motion even for empty
+class inputs. The plugin therefore does not implement a second matching algorithm.
+
+#### D07: Identity and snapshot mapping
+
+Theory connection: [MLX and plugin responsibilities](#mlx-and-plugin-responsibilities), [Class pools and identity mapping](#class-pools-and-identity-mapping).
 
 A `(class_id, backend track ID)` key finds the previous snapshot and preserves its
 session identity; new keys allocate increasing IDs. `time_since_update` distinguishes
@@ -774,7 +955,13 @@ observed from predicted tracks. Missing tracks retain prior detection metadata a
 confirmation state. Replacing `previous` with the current map removes expired entries,
 empty pools are deleted, and snapshots are sorted by global identity.
 
-### D08: Plugin entrypoint and errors
+For example, local ID `1` in the car pool and local ID `1` in the person pool
+have different keys and receive different session-wide IDs. Pool construction uses
+`embedder=None`, so galleries stay local while the encoder weights are shared. In
+Step 8, MLX saves only confirmed tracks observed in the current frame, excluding
+lost predictions even though these snapshots remain available to Python callers.
+
+#### D08: Plugin entrypoint and errors
 
 `mlx_plugins/deep_sort.py` selects the injected encoder or lazy default and passes
 backend options to the core. `update` validates frame order, converts detections,
@@ -783,7 +970,9 @@ backend failures become actionable `MLXUserError` values with their original cau
 `reset` clears core session state and the plugin index. Reset after a failed update
 because backend mutation is not transactional.
 
-### D09: Synthetic contract tests
+#### D09: Synthetic contract tests
+
+Theory connection: [Track lifecycle](#track-lifecycle).
 
 `tests/test_plugin.py` uses synthetic boxes and lightweight collaborators to test the
 public plugin contract. The lifecycle test follows an ID from tentative to confirmed,
@@ -792,7 +981,15 @@ Neighboring tests cover class separation, invalid inputs, frame ownership, keywo
 arguments, frame alignment, and independent sessions. These checks establish software
 behavior, not tracking accuracy on a dataset.
 
-### D10: Per-frame execution
+The lifecycle test uses `n_init=2` and `max_age=1`: it asserts confirmation after
+two observations, lost state after one empty update, and removal after the next.
+Tentative deletion on the first miss is a backend policy described under
+[Backend policy](#backend-policy), rather than a separate assertion in this test.
+The assertions above verify lifecycle behavior, not tracking accuracy.
+
+#### D10: Per-frame execution
+
+Theory connection: [MLX and plugin responsibilities](#mlx-and-plugin-responsibilities).
 
 `examples/run_observations.py` loads the installed class through
 `CreateTrackingAlgorithm` and the documented JSON options. `RunTrackByDetectionCommand`
@@ -802,7 +999,12 @@ Three observations exercise confirmation, then an empty update exercises loss. T
 needs no detector; the Deep SORT default encoder still needs its runtime dependencies
 and weights.
 
-### D11: Independent benchmark sessions
+Each call represents one equally spaced frame, not elapsed wall-clock time. The
+empty update advances the frame index without inventing an observation. Resetting
+in `finally` ends the session after success or failure; the caller still owns any
+images or external resources. Do not retry a failed frame without resetting.
+
+#### D11: Independent benchmark sessions
 
 `examples/session_factory.py` returns a factory that constructs a new plugin and injects
 it into `RunTrackingVideo` for each sequence. This keeps identities and histories
@@ -810,7 +1012,7 @@ separate while forwarding workflow collaborators. The Deep SORT factory shares o
 encoder across sessions; each backend and appearance gallery is new. The Kalman factory
 creates independent filters for every session.
 
-## How the example works
+### Implementation policies
 
 This guide wraps `deep-sort-realtime==1.3.2` with a custom `DeepSortTracker`.
 Deep SORT combines Kalman motion prediction, appearance descriptors, motion gating,
@@ -827,7 +1029,7 @@ The package uses legacy `pkg_resources` in its encoder, so this project also con
 its runtime setuptools dependency below 81. The class-specific backends use `embedder=None` and receive precomputed features, so
 there is only one encoder. `nn_budget` bounds per-identity appearance history.
 
-### Backend policy
+#### Backend policy
 
 A separate Deep SORT instance per class prevents cross-class matches, which passing a
 class label to the backend alone does not guarantee. Local backend IDs are remapped to
@@ -841,7 +1043,7 @@ behavior. Tentative tracks can be deleted after one miss. Confirmed tracks survi
 rejected. Empty frames need no image and never invoke the encoder. With detections, even
 an injected encoder receives crops from a nonempty uint8 BGR image.
 
-### MLX contract
+#### MLX contract
 
 The public API is `update(*, frame_index, detections, frame=None)` returning
 `TrackingFrameResult`, plus `reset()`. Each detection contains pixel-space `xyxy`,
@@ -859,12 +1061,12 @@ measurements. MLX persists only confirmed tracks observed in the current frame.
 If an update fails, stop and reset before reusing the session. Neither MLX's command frame
 counter nor arbitrary backend updates are transactional.
 
-## Working with the current MLX boundaries
+### Working with the current MLX boundaries
 
 The following points reflect the tracking structure reviewed for these guides. They are
 important when you move beyond the basic CLI example. They do not require a fork of MLX.
 
-### Keep detector configuration separate from tracker configuration
+#### Keep detector configuration separate from tracker configuration
 
 `tracker_config` is passed only to the tracking algorithm. It cannot configure LibreYOLO.
 MLX currently reconstructs detector configuration from selected `TrackingRequest` fields;
@@ -879,7 +1081,7 @@ confidence, image size, and device in the tracking request consistent with that 
 replay metadata currently comes from the tracking request, not the injected object.
 An `adapter` here is a detector feature adapter, not the tracking plugin class.
 
-### Verify the plugin contract, not just imports
+#### Verify the plugin contract, not just imports
 
 The current factory checks protocol membership, which does not validate full signatures.
 The frame command also does not reject a returned frame index that differs from its input.
@@ -891,7 +1093,7 @@ If a plugin rejects an input or fails mid-update, stop and reset the session. Do
 that frame on the same command: its counter may already have advanced, and backend state
 may have changed. A wrapper cannot promise rollback of arbitrary algorithm internals.
 
-### Give each resource an explicit owner
+#### Give each resource an explicit owner
 
 In `run_observations.py`, the caller owns the command and resets it in `finally`.
 The plugin owns track state; it does not open a camera, release caller frames, close a
@@ -906,7 +1108,7 @@ has done so. When injecting resource-owning components today, make their `releas
 create, and preserve the original error if cleanup also fails. Do not assume reset frees
 all model weights, or attach camera/storage ownership to the tracking algorithm.
 
-### Choose the per-frame command for custom storage
+#### Choose the per-frame command for custom storage
 
 `RunTrackingVideo` currently expects file artifacts and always exports replay. Its writer
 parameter is not a general database/in-memory sink interface. For a database, queue, or
@@ -915,7 +1117,7 @@ to your own storage component. Keep serialization out of the algorithm. If match
 saved-observation behavior, store only confirmed tracks whose `last_seen_frame` equals
 `result.frame_index`; a lost prediction is not a new observation.
 
-### Use a session factory for dataset benchmarks today
+#### Use a session factory for dataset benchmarks today
 
 There is currently no `algorithm_factory` argument on `BenchmarkTrackingDataset`.
 Use the `examples/session_factory.py` file from Step 3 through its existing `session_factory`
@@ -960,7 +1162,7 @@ For a separately adapted detector, pass the explicitly constructed detector to
 `BenchmarkTrackingDataset(detector=...)` as well. `real_time_results=False` avoids video
 compilation/rendering but still writes the normal tracking, evaluation, and replay files.
 
-### Compose replaceable algorithm components
+#### Compose replaceable algorithm components
 
 The Kalman example accepts `filter_factory` in Python. The factory receives an initial
 `xyxy` box and returns an object implementing `predict()` and `update(box)`, each returning
@@ -973,7 +1175,7 @@ details behind `components/`; only `mlx_plugins/` should translate MLX types. Ex
 lifecycle operations when two local algorithms need them, rather than introducing a common
 tracker base class or duplicating the whole implementation.
 
-## Refactor backlog for MLX maintainers
+### Refactor backlog for MLX maintainers
 
 These are proposed MLX runtime changes, **not APIs implemented by this guide**. The files
 above work with the current API and apply the improvements possible in an external plugin.
@@ -992,7 +1194,7 @@ artifacts while making these changes. Add portable regression tests for each bou
 Do not introduce a second generic `Track` dispatcher or force external plugins to inherit
 MLX's internal tracking classes.
 
-## Limits and troubleshooting
+### Limits and troubleshooting
 
 - Set `embedder_gpu: true` only when using a compatible CUDA/PyTorch installation.
   This is separate from MLX's detector `--device`. The backend may fall back to CPU.

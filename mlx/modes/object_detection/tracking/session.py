@@ -24,11 +24,11 @@ from mlx.modes.object_detection.tracking.detection import (
     RunObjectDetectionTrackingCommand,
 )
 from mlx.modes.object_detection.tracking.evaluation import (
-    BenchmarkMOTTracking,
     TrackingBenchmarkResult,
-    load_mot_ground_truth,
     require_motmetrics,
 )
+from mlx.modes.object_detection.tracking.evaluate import EvaluateTracking, ClassAwareTrackingEvaluationResult
+from mlx.modes.object_detection.tracking.ground_truth import prepare_tracking_ground_truth, validate_evaluation_options
 from mlx.modes.object_detection.tracking.models import TrackingFrameResult
 from mlx.modes.object_detection.tracking.mot import MOTResultWriter
 from mlx.modes.object_detection.tracking.protocols import TrackingAlgorithm
@@ -46,7 +46,7 @@ class TrackingRunResult:
     tracks_written: int
     output_path: Path
     metrics_path: Path | None = None
-    benchmark: TrackingBenchmarkResult | None = None
+    benchmark: TrackingBenchmarkResult | ClassAwareTrackingEvaluationResult | None = None
     stopped_by_user: bool = False
     replay_data_path: Path | None = None
     replay_html_path: Path | None = None
@@ -92,6 +92,12 @@ class RunTrackingVideo:
     def execute(self) -> TrackingRunResult:
         video_path, output_dir = self._validate_request()
         source_label = str(video_path) if video_path is not None else "injected frame source"
+        # A cancelled replacement run must not expose metrics from the previous run.
+        if self.request.overwrite:
+            try:
+                (output_dir / "metrics.json").unlink(missing_ok=True)
+            except OSError as exc:
+                raise MLXUserError(f"Unable to remove previous tracking metrics in '{output_dir}': {exc}") from exc
         algorithm = self._create_algorithm()
         tracker_label = (
             self.request.tracker
@@ -132,6 +138,7 @@ class RunTrackingVideo:
                 output_dir=output_dir,
                 predictions_path=processed.output_path,
                 frames_processed=processed.frames_processed,
+                class_aware_path=processed.class_aware_output_path,
             )
         replay = self._export_replay(
             output_dir=output_dir,
@@ -300,16 +307,26 @@ class RunTrackingVideo:
         output_dir: Path,
         predictions_path: Path,
         frames_processed: int,
-    ) -> tuple[Path | None, TrackingBenchmarkResult | None]:
+        class_aware_path: Path | None,
+    ) -> tuple[Path | None, TrackingBenchmarkResult | ClassAwareTrackingEvaluationResult | None]:
         if not self.request.ground_truth:
             return None, None
         metrics_path = output_dir / "metrics.json"
-        benchmark = BenchmarkMOTTracking(
+        if self.request.evaluation_mode == "class-aware" and class_aware_path is None:
+            raise MLXUserError("Class-aware evaluation requires a writer that produces tracks.jsonl.")
+        use_jsonl = class_aware_path is not None and (
+            self.request.evaluation_mode == "class-aware" or self.request.ground_truth_format == "mlx-jsonl"
+        )
+        benchmark = EvaluateTracking(
             ground_truth_path=Path(self.request.ground_truth).expanduser(),
-            predictions_path=predictions_path,
+            predictions_path=class_aware_path if use_jsonl else predictions_path,
+            prediction_format="mlx-jsonl" if use_jsonl else "mot",
+            evaluation_mode=self.request.evaluation_mode,
+            ground_truth_format=self.request.ground_truth_format or "mot",
+            class_map_path=Path(self.request.class_map).expanduser() if self.request.class_map else None,
             output_path=metrics_path,
             iou_threshold=self.request.benchmark_iou,
-            processed_frames=frames_processed,
+            frame_count=frames_processed,
             overwrite=self.request.overwrite,
         ).execute()
         return metrics_path, benchmark
@@ -335,7 +352,7 @@ class RunTrackingVideo:
         predictions_path: Path,
         processed: _ProcessedTrackingVideo,
         source_metadata: FrameSourceMetadata,
-        benchmark: TrackingBenchmarkResult | None,
+        benchmark: TrackingBenchmarkResult | ClassAwareTrackingEvaluationResult | None,
         class_aware_path: Path | None,
         source_name: str,
         tracker_label: str,
@@ -348,6 +365,8 @@ class RunTrackingVideo:
                 if self.request.ground_truth
                 else None
             ),
+            ground_truth_format=self.request.ground_truth_format or "mot",
+            class_map_path=Path(self.request.class_map).expanduser() if self.request.class_map else None,
             output_dir=output_dir,
             frame_width=processed.frame_width,
             frame_height=processed.frame_height,
@@ -360,6 +379,8 @@ class RunTrackingVideo:
                 "detector_confidence": self.request.confidence,
                 "tracked_class_ids": list(self.request.track_class_ids),
                 "benchmark_iou": self.request.benchmark_iou,
+                "evaluation_mode": self.request.evaluation_mode,
+                "ground_truth_format": self.request.ground_truth_format or "mot",
             },
             source_name=source_name,
             overwrite=self.request.overwrite,
@@ -390,6 +411,11 @@ class RunTrackingVideo:
         output_paths.extend((output_dir / "replay.json", output_dir / "replay.html"))
         if self.request.ground_truth:
             output_paths.append(output_dir / "metrics.json")
+        input_paths = {Path(value).expanduser().resolve() for value in (
+            self.request.file_path, self.request.model_path, self.request.ground_truth, self.request.class_map
+        ) if value}
+        if any(path.resolve() in input_paths for path in output_paths):
+            raise MLXUserError("Tracking output artifacts must not replace input files.")
         if not self.request.overwrite:
             existing = next((path for path in output_paths if path.exists()), None)
             if existing is not None:
@@ -397,8 +423,17 @@ class RunTrackingVideo:
                     f"Tracking artifact already exists: {existing}. "
                     "Pass --overwrite to replace it."
                 )
+        validate_evaluation_options(self.request.evaluation_mode, self.request.ground_truth_format or "mot",
+                                    Path(self.request.class_map) if self.request.class_map else None)
+        if not self.request.ground_truth and (self.request.evaluation_mode == "class-aware" or self.request.class_map):
+            raise MLXUserError("Evaluation options require --ground-truth.")
         if self.request.ground_truth:
             ground_truth_path = Path(self.request.ground_truth).expanduser()
-            load_mot_ground_truth(ground_truth_path)
+            prepare_tracking_ground_truth(
+                ground_truth_path, format=self.request.ground_truth_format or "mot", mode=self.request.evaluation_mode,
+                class_map_path=Path(self.request.class_map).expanduser() if self.request.class_map else None,
+            )
+            if self.request.evaluation_mode == "class-aware" and self.writer is not None and not hasattr(self.writer, "class_aware_output_path"):
+                raise MLXUserError("Class-aware evaluation requires a writer that produces tracks.jsonl.")
             require_motmetrics()
         return video_path, output_dir

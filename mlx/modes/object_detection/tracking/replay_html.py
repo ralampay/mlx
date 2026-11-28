@@ -156,7 +156,7 @@ _HTML_TEMPLATE = """<!doctype html>
     };
     const metricOrder = ["mota", "idf1", "motp", "precision", "recall", "id_switches"];
     const metricRoot = document.getElementById("metrics");
-    const metricValues = data.metrics || {
+    const metricValues = (data.metrics && (data.metrics.pooled || data.metrics)) || {
       predictions: data.predictions.record_count,
       ground_truth_objects: data.ground_truth ? data.ground_truth.record_count : 0
     };
@@ -173,6 +173,35 @@ _HTML_TEMPLATE = """<!doctype html>
         ? value.toFixed(3) : String(value);
       card.append(label, strong);
       metricRoot.append(card);
+    }
+
+    if (data.metrics && data.metrics.evaluation_mode === "class-aware") {
+      const section = document.createElement("section");
+      const heading = document.createElement("h3");
+      heading.textContent = "Class-aware evaluation — pooled metrics above, per-class below";
+      section.append(heading);
+      const table = document.createElement("table");
+      const columns = ["class_id", "ground_truth_objects", "predictions", ...metricOrder];
+      const header = document.createElement("tr");
+      for (const key of columns) {
+        const cell = document.createElement("th");
+        cell.textContent = metricLabels[key] || key;
+        header.append(cell);
+      }
+      table.append(header);
+      for (const row of data.metrics.per_class || []) {
+        const tr = document.createElement("tr");
+        for (const key of columns) {
+          const cell = document.createElement("td");
+          const value = row[key];
+          cell.textContent = value === null || value === undefined ? "—" :
+            (typeof value === "number" && !Number.isInteger(value) ? value.toFixed(3) : String(value));
+          tr.append(cell);
+        }
+        table.append(tr);
+      }
+      section.append(table);
+      metricRoot.after(section);
     }
 
     const colorForId = id => `hsl(${(Number(id) * 137.508) % 360} 78% 62%)`;

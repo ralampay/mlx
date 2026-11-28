@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import hashlib
+import math
 from collections import deque
 
 import numpy as np
 from rich.table import Table
 
 from mlx.core.ui import console
+from mlx.modes.object_detection.tracking.evaluate import ClassAwareTrackingEvaluationResult
 from mlx.modes.object_detection.tracking.evaluation import TrackingBenchmarkResult
 from mlx.modes.object_detection.tracking.models import TrackingFrameResult
 
@@ -122,7 +124,20 @@ def print_trackers(trackers: tuple[str, ...]) -> None:
     console.print(table)
 
 
-def print_tracking_benchmark(result: TrackingBenchmarkResult) -> None:
+def print_tracking_benchmark(result: TrackingBenchmarkResult | ClassAwareTrackingEvaluationResult) -> None:
+    if isinstance(result, ClassAwareTrackingEvaluationResult):
+        console.print("Class-aware evaluation: pooled metrics across class-separated matches")
+        print_tracking_benchmark(result.pooled)
+        table = Table(title="Per-class Tracking Metrics")
+        for name in ("Class ID", "GT", "Predictions", "MOTA", "IDF1", "IoU", "Precision", "Recall", "ID switches"):
+            table.add_column(name)
+        for row in result.per_class:
+            metrics = row.metrics
+            table.add_row(str(row.class_id), str(metrics.ground_truth_objects), str(metrics.predictions),
+                          *(_format_metric(getattr(metrics, key)) for key in ("mota", "idf1", "motp", "precision", "recall")),
+                          str(metrics.id_switches))
+        console.print(table)
+        return
     table = Table(title="MOT Tracking Benchmark", show_lines=False)
     table.add_column("Metric", style="cyan")
     table.add_column("Value", justify="right", style="white")
@@ -159,4 +174,4 @@ def print_tracking_dataset_benchmark(rows: tuple[dict, ...]) -> None:
 
 
 def _format_metric(value: float) -> str:
-    return f"{value:.4f}"
+    return f"{value:.4f}" if math.isfinite(value) else "—"

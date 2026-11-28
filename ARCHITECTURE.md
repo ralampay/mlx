@@ -840,6 +840,8 @@ so adding a native 3D implementation does not require a classification-model reg
 Text embedding (`llama-cpp-python`, ChromaDB), legacy NLP CSV embedding (`pandas`,
 `llama-cpp-python`), and Grad-CAM are optional package extras. Their adapters remain lazy and
 raise actionable `MLXUserError` messages when the selected capability is not installed.
+The `all` installation extra aggregates every workflow extra through a self-reference
+to `mlx`, keeping dependency declarations in their individual extras.
 
 ## Text Embedding and Retrieval
 

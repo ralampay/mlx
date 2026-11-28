@@ -101,6 +101,7 @@ OpenCV, matplotlib, scikit-learn, Rich, and tqdm.
 
 | Workflow | Install from the repository root |
 | --- | --- |
+| All optional workflows | `python -m pip install -e ".[all]"` |
 | Sentinel-1 SAR ingestion through NASA ASF | `python -m pip install -e ".[sar]"` |
 | Ultralytics detection | `python -m pip install -e ".[object-detection-ultralytics]"` |
 | LibreYOLO detection | `python -m pip install -e ".[object-detection-libreyolo]"` |

@@ -19,6 +19,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+all = [
+    "mlx[sar,object-detection-ultralytics,object-detection-libreyolo,object-detection,tracking,aws,nlp,text-embedding,retrieval-benchmark,image-explainability]"
+]
 sar = [
     "asf_search>=10,<12",
     "rasterio>=1.4",

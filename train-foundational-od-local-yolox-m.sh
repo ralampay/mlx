@@ -11,7 +11,7 @@ python -m mlx \
     --output ./runs/foundational-urban-yolox-m \
     --run-name foundational-urban-yolox-m \
     --device 0 \
-    --epochs 50 \
+    --epochs 100 \
     --batch-size 8 \
     --height 640 \
     --width 640 \

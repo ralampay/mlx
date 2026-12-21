@@ -4,11 +4,9 @@ from collections.abc import Sequence
 
 import numpy as np
 
-from mlx.modes.object_detection.tracking.algorithms.motion import (
-    MotionTrack,
-    associate_detections,
-    validate_common_settings,
-)
+from .association import AssociationStrategy, resolve_association
+from .lifecycle import TrackLifecycle
+from .motion import BoundingBoxKalmanFilter, MotionFactory, validate_common_settings
 from mlx.modes.object_detection.tracking.models import (
     TrackingDetection,
     TrackingFrameResult,
@@ -24,6 +22,8 @@ class SortTrackingAlgorithm:
         iou_threshold: float = 0.3,
         max_age: int = 30,
         min_hits: int = 3,
+        association: str | AssociationStrategy = "iou",
+        motion_factory: MotionFactory = BoundingBoxKalmanFilter,
     ) -> None:
         validate_common_settings(
             iou_threshold=iou_threshold,
@@ -33,8 +33,8 @@ class SortTrackingAlgorithm:
         self.iou_threshold = float(iou_threshold)
         self.max_age = int(max_age)
         self.min_hits = int(min_hits)
-        self._tracks: list[MotionTrack] = []
-        self._next_track_id = 1
+        self._associate = resolve_association(association)
+        self._lifecycle = TrackLifecycle(motion_factory)
 
     def update(
         self,
@@ -46,48 +46,22 @@ class SortTrackingAlgorithm:
         del frame
         if frame_index < 0:
             raise ValueError("Tracking frame index must be zero or greater.")
-        self._predict_tracks()
-        matches, _, unmatched_detection_indices = associate_detections(
-            self._tracks,
+        self._lifecycle.predict()
+        matches, _, unmatched_detection_indices = self._associate(
+            self._lifecycle.tracks,
             detections,
             iou_threshold=self.iou_threshold,
         )
         for track_index, detection_index in matches:
-            self._tracks[track_index].update(
+            self._lifecycle.tracks[track_index].update(
                 detections[detection_index],
                 frame_index=frame_index,
                 min_hits=self.min_hits,
             )
         for detection_index in unmatched_detection_indices:
-            self._create_track(detections[detection_index], frame_index=frame_index)
-        self._tracks = [
-            track for track in self._tracks if track.missing_frames <= self.max_age
-        ]
-        return TrackingFrameResult(
-            frame_index=frame_index,
-            tracks=tuple(track.snapshot() for track in self._tracks),
-        )
+            self._lifecycle.create(detections[detection_index], frame_index=frame_index, min_hits=self.min_hits)
+
+        return self._lifecycle.finish(frame_index, max_age=self.max_age)
 
     def reset(self) -> None:
-        self._tracks.clear()
-        self._next_track_id = 1
-
-    def _predict_tracks(self) -> None:
-        for track in self._tracks:
-            track.predict()
-
-    def _create_track(
-        self,
-        detection: TrackingDetection,
-        *,
-        frame_index: int,
-    ) -> None:
-        self._tracks.append(
-            MotionTrack.create(
-                track_id=self._next_track_id,
-                detection=detection,
-                frame_index=frame_index,
-                min_hits=self.min_hits,
-            )
-        )
-        self._next_track_id += 1
+        self._lifecycle.reset()

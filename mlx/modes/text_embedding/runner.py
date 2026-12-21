@@ -41,7 +41,7 @@ def _legacy_csv_embed(config: dict[str, Any]):
     ).execute()
 
 
-def _embed(config: dict[str, Any]):
+def _embed(config: dict[str, Any], **registries):
     if config.get("input_path") is None and config.get("input_file"):
         return _legacy_csv_embed(config)
     values = dict(config)
@@ -65,18 +65,18 @@ def _embed(config: dict[str, Any]):
     return EmbedTextCommand(
         EmbedTextRequest.from_config(values),
         reporter=_reporter(config),
-        transformer=transformer,
+        transformer=transformer, **registries,
     ).execute()
 
 
-def _benchmark(config: dict[str, Any]):
+def _benchmark(config: dict[str, Any], **registries):
     values = _parse_k_values(config.get("k_values", DEFAULT_K_VALUES))
     from mlx.modes.text_embedding.metric_registry import DEFAULT_METRICS
     metrics = config.get("metrics") or DEFAULT_METRICS
     if isinstance(metrics, str):
         metrics = tuple(name.strip().lower() for name in metrics.split(",") if name.strip())
     request = BenchmarkTextEmbeddingRequest.from_config({**config, "k_values": values, "metrics": tuple(metrics)})
-    return BenchmarkTextEmbeddingCommand(request, reporter=_reporter(config)).execute()
+    return BenchmarkTextEmbeddingCommand(request, reporter=_reporter(config), **registries).execute()
 
 
 def _parse_k_values(value) -> tuple[int, ...]:
@@ -90,16 +90,16 @@ def _parse_k_values(value) -> tuple[int, ...]:
     return tuple(sorted(set(values)))
 
 
-def _list_components(config):
+def _list_components(config, **registries):
     from mlx.core.model_listing import ListComponentNames
     from mlx.core.presentation import display_component_inventory
     from mlx.modes.text_embedding.metric_registry import DEFAULT_METRIC_REGISTRY
     from mlx.modes.text_embedding.vector_store.registry import DEFAULT_VECTOR_STORE_REGISTRY
     from mlx.modes.text_embedding.embedding.registry import DEFAULT_EMBEDDING_BACKENDS
     inventories = {
-        "ls-metrics": DEFAULT_METRIC_REGISTRY.entries,
-        "ls-vector-stores": DEFAULT_VECTOR_STORE_REGISTRY.names,
-        "ls-embedding-backends": DEFAULT_EMBEDDING_BACKENDS.entries,
+        "ls-metrics": registries.get("metric_registry", DEFAULT_METRIC_REGISTRY).entries,
+        "ls-vector-stores": registries.get("vector_store_registry", DEFAULT_VECTOR_STORE_REGISTRY).names,
+        "ls-embedding-backends": registries.get("backend_registry", DEFAULT_EMBEDDING_BACKENDS).entries,
     }
     result = ListComponentNames(inventories[config["action"]]).execute()
     if config.get("output_format") != "json":
@@ -172,7 +172,8 @@ ACTION_HANDLERS = {
 }
 
 
-def run_text_embedding(config: dict[str, Any]) -> Any:
+def run_text_embedding(config: dict[str, Any], *, backend_registry=None,
+                       vector_store_registry=None, metric_registry=None) -> Any:
     config = with_explicit_options(config)
     action = config.get("action") or "embed"
     handler = ACTION_HANDLERS.get(action)
@@ -181,7 +182,14 @@ def run_text_embedding(config: dict[str, Any]) -> Any:
         raise MLXUserError(
             f"Unsupported action '{action}' for text_embedding. Available actions: {available}."
         )
-    return handler(config)
+    options = {}
+    if action in {"embed", "ls-embedding-backends"} and backend_registry is not None:
+        options["backend_registry"] = backend_registry
+    if action in {"benchmark", "ls-metrics"} and metric_registry is not None:
+        options["metric_registry"] = metric_registry
+    if action in {"embed", "benchmark", "ls-vector-stores"} and vector_store_registry is not None:
+        options["vector_store_registry"] = vector_store_registry
+    return handler(config, **options)
 
 
 __all__ = ["run_text_embedding"]

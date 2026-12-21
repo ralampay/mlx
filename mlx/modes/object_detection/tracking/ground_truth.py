@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, replace
 from pathlib import Path
+from types import MappingProxyType
+from typing import Mapping, NamedTuple
 
 from mlx.core.exceptions import MLXUserError
 from mlx.modes.object_detection.tracking.models import BoundingBox
@@ -19,17 +21,19 @@ class TrackingGroundTruthRecord:
     class_id: int | None
     bounding_box: BoundingBox
     label: str | None = None
+    confidence: float = 1.0
 
     def to_mot_record(self) -> MOTRecord:
         box = self.bounding_box
-        return MOTRecord(self.frame_id, self.track_id, box.x1, box.y1, box.width, box.height, 1.0)
+        return MOTRecord(self.frame_id, self.track_id, box.x1, box.y1, box.width, box.height, self.confidence)
 
 
 def read_tracking_ground_truth(path: Path, format: str = "mot") -> tuple[TrackingGroundTruthRecord, ...]:
     if format == "mot":
         return tuple(
             TrackingGroundTruthRecord(r.frame_id, r.track_id, None,
-                                      BoundingBox(r.left, r.top, r.left + r.width, r.top + r.height))
+                                      BoundingBox(r.left, r.top, r.left + r.width, r.top + r.height),
+                                      confidence=r.confidence)
             for r in read_mot_file(path, ground_truth=True)
         )
     if format != "mlx-jsonl":
@@ -120,10 +124,15 @@ def validate_evaluation_options(mode: str, format: str, class_map_path: Path | N
         raise MLXUserError("--class-map requires class-aware evaluation.")
 
 
+class PreparedTrackingGroundTruth(NamedTuple):
+    records: tuple[TrackingGroundTruthRecord, ...]
+    mapping: Mapping[int, int]
+
+
 def prepare_tracking_ground_truth(
     path: Path, *, format: str = "mot", mode: str = "class-agnostic",
     class_map_path: Path | None = None, frame_count: int | None = None,
-) -> tuple[tuple[TrackingGroundTruthRecord, ...], dict[int, int]]:
+) -> PreparedTrackingGroundTruth:
     validate_evaluation_options(mode, format, class_map_path)
     records = read_tracking_ground_truth(path, format)
     if format == "mot" and not records:
@@ -139,7 +148,7 @@ def prepare_tracking_ground_truth(
         if missing:
             raise MLXUserError(f"Class map '{class_map_path}' is missing ground-truth classes {sorted(missing)}.")
         records = tuple(replace(r, class_id=mapping[r.class_id]) for r in records)
-    return records, mapping
+    return PreparedTrackingGroundTruth(records, MappingProxyType(mapping))
 
 
 def validate_frame_count(frame_count: int) -> None:

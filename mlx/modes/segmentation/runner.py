@@ -103,32 +103,32 @@ def _reporter(config: dict[str, Any]):
     return NullWorkflowReporter() if config.get("output_format") == "json" else RichSegmentationReporter()
 
 
-def _list_models(config: dict[str, Any]):
+def _list_models(config: dict[str, Any], **options):
     if config.get("names_only"):
         from mlx.modes.segmentation.models import supported_model_names
         from mlx.core.model_listing import ListComponentNames
         from mlx.core.presentation import display_component_inventory
-        result = ListComponentNames(supported_model_names()).execute()
+        result = ListComponentNames(supported_model_names(options.get("model_registry"))).execute()
         if config.get("output_format") != "json":
             display_component_inventory(result, title="Available Models")
         return result
 
-    summaries = ListSegmentationModels(config).execute()
+    summaries = ListSegmentationModels(config, **options).execute()
     if config.get("output_format") != "json":
         print_model_parameter_table(summaries, title="Segmentation Models")
     return summaries
 
 
-def _infer_image(config: dict[str, Any]):
+def _infer_image(config: dict[str, Any], **options):
     result = InferSegmentationImage(
-        InferSegmentationRequest.from_config(config)
+        InferSegmentationRequest.from_config(config), **options
     ).execute()
     if config.get("output_format") != "json" and config.get("display", True):
         display_segmentation_result(result)
     return result
 
 
-def _run_stream(config: dict[str, Any], *, source: str):
+def _run_stream(config: dict[str, Any], *, source: str, **options):
     request = InferSegmentationRequest.from_config(config)
     frame_source = OpenCVSegmentationFrameSource(
         source=source,
@@ -153,10 +153,11 @@ def _run_stream(config: dict[str, Any], *, source: str):
         frame_source=frame_source,
         frame_sink=frame_sink,
         reporter=_reporter(config),
+        **options,
     ).execute()
 
 
-def _train(config: dict[str, Any]):
+def _train(config: dict[str, Any], **options):
     from mlx.core.configuration import load_component_options
     config = {**config, "loss_config": load_component_options(config.get("loss_config"), purpose="loss")}
     request_config = dict(config)
@@ -174,9 +175,9 @@ def _train(config: dict[str, Any]):
             return TrainAllSegmentationModels(
                 resolved,
                 reporter=reporter,
-                allow_dataset_source_manifest=bool(resolved.dataset_s3_uri),
+                allow_dataset_source_manifest=bool(resolved.dataset_s3_uri), **options,
             )
-        return TrainSegmentationModel(resolved, reporter=reporter)
+        return TrainSegmentationModel(resolved, reporter=reporter, **options)
 
     def artifact_dir_resolver(resolved: TrainSegmentationRequest) -> Path:
         if train_all:
@@ -207,36 +208,39 @@ def _list_losses(config):
 
 ACTION_HANDLERS = {
     "ls-losses": _list_losses,
-    "benchmark": lambda config: BenchmarkSegmentation(
+    "benchmark": lambda config, **options: BenchmarkSegmentation(
         BenchmarkSegmentationRequest.from_config(config),
-        reporter=_reporter(config),
+        reporter=_reporter(config), **options,
     ).execute(),
     "build-dataset": lambda config: BuildSegmentationDataset(
         BuildSegmentationDatasetRequest.from_config(config),
         reporter=_reporter(config),
         input_resolver=resolve_segmentation_dataset_build_request,
     ).execute(),
-    "infer-camera": lambda config: _run_stream(config, source="camera"),
+    "infer-camera": lambda config, **options: _run_stream(config, source="camera", **options),
     "infer-image": _infer_image,
-    "infer-video": lambda config: _run_stream(config, source="video"),
+    "infer-video": lambda config, **options: _run_stream(config, source="video", **options),
     "ls-models": _list_models,
-    "test": lambda config: SmokeTestSegmentationModel(
+    "test": lambda config, **options: SmokeTestSegmentationModel(
         SmokeTestSegmentationRequest.from_config(config),
-        reporter=_reporter(config),
+        reporter=_reporter(config), **options,
     ).execute(),
     "train": _train,
 }
 
 
-def run_segmentation(mode_config: dict[str, Any]) -> Any:
+def run_segmentation(mode_config: dict[str, Any], *, model_registry=None) -> Any:
     mode_config = with_explicit_options(mode_config)
     config = {**DEFAULT_CONFIG, **mode_config}
     if "workers" not in mode_config["_explicit_options"]:
         config["workers"] = 2
     config["action"] = config.get("action") or DEFAULT_CONFIG["action"]
     validate_dataset_source_options(config, action=config["action"])
+    options = {}
+    if model_registry is not None and config["action"] not in {"ls-losses", "build-dataset"}:
+        options["model_registry"] = model_registry
     if config["action"] in {"ls-models", "ls-losses"}:
-        return ACTION_HANDLERS[config["action"]](config)
+        return ACTION_HANDLERS[config["action"]](config, **options)
 
     config["model"] = mode_config.get("model") or DEFAULT_MODEL
     if config["model"] in MODEL_GROUP_NAMES and config["action"] != "train":
@@ -255,4 +259,4 @@ def run_segmentation(mode_config: dict[str, Any]) -> Any:
         raise MLXUserError(
             f"Unsupported action '{config['action']}' for segmentation. Available actions: {available}."
         )
-    return handler(config)
+    return handler(config, **options)

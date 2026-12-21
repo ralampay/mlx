@@ -2,6 +2,9 @@
 from importlib import import_module
 
 _EXPORTS = {
+    'TrackingWriter': ('mlx.modes.object_detection.tracking.protocols', 'TrackingWriter'),
+    'PreparedTrackingGroundTruth': ('mlx.modes.object_detection.tracking.ground_truth', 'PreparedTrackingGroundTruth'),
+    'prepare_tracking_ground_truth': ('mlx.modes.object_detection.tracking.ground_truth', 'prepare_tracking_ground_truth'),
     'EvaluateTracking': ('mlx.modes.object_detection.tracking.evaluate', 'EvaluateTracking'),
     'ClassAwareTrackingEvaluationResult': ('mlx.modes.object_detection.tracking.evaluate', 'ClassAwareTrackingEvaluationResult'),
     'TrackingGroundTruthRecord': ('mlx.modes.object_detection.tracking.ground_truth', 'TrackingGroundTruthRecord'),

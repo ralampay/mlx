@@ -9,8 +9,10 @@ from mlx.core.artifacts import sha256_file, write_csv, write_json_atomic
 from mlx.core.commands import NullWorkflowReporter, emit
 from mlx.core.exceptions import MLXUserError
 from mlx.core.streaming import OpenCVFrameSource
-from mlx.modes.object_detection.commands import CreateObjectDetector
-from mlx.modes.object_detection.requests import ObjectDetectionRequest
+from mlx.modes.object_detection.providers import ProviderRegistry
+from .registry import TrackerRegistry
+from .artifacts import protect_inputs, session_outputs, tracking_inputs
+from .detection import create_tracking_detector
 from mlx.modes.object_detection.tracking.data import SequenceFrameSource, discover_tracking_sequences
 from mlx.modes.object_detection.tracking.evaluate import ClassAwareTrackingEvaluationResult, pooled_tracking_metrics
 from mlx.modes.object_detection.tracking.ground_truth import prepare_tracking_ground_truth
@@ -31,8 +33,12 @@ class BenchmarkTrackingDataset:
     def __init__(self, request: TrackingBenchmarkRequest, *, detector=None,
                  source_factory=SequenceFrameSource, compiler_factory=CompileTrackingVideo,
                  writer_factory=TrackingVideoWriter, session_factory=RunTrackingVideo,
-                 display_factory=None, renderer_factory=None, reporter=None):
+                 display_factory=None, renderer_factory=None, reporter=None,
+                 tracker_registry: TrackerRegistry | None = None,
+                 provider_registry: ProviderRegistry | None = None):
         self.request = request
+        self.tracker_registry = tracker_registry
+        self.provider_registry = provider_registry
         self.detector = detector
         self.source_factory = source_factory
         self.compiler_factory = compiler_factory
@@ -55,27 +61,11 @@ class BenchmarkTrackingDataset:
             raise MLXUserError("Visual tracking benchmarks require an injected trajectory renderer factory.")
         sequences = discover_tracking_sequences(Path(request.dataset_path).expanduser(), request.split)
         output = Path(tracking.output_path).expanduser().resolve()
-        for sequence in sequences:
-            if tracking.ground_truth_format is not None and tracking.ground_truth_format != sequence.ground_truth_format:
-                raise MLXUserError(f"Ground-truth format conflicts with manifest for '{sequence.key}'.")
-            mapping = Path(tracking.class_map).expanduser() if tracking.class_map else sequence.class_map
-            if mapping is not None and mapping.resolve().is_relative_to(output):
-                raise MLXUserError("Benchmark class maps must be outside the output directory.")
-            prepare_tracking_ground_truth(
-                sequence.ground_truth, format=sequence.ground_truth_format, mode=tracking.evaluation_mode,
-                class_map_path=mapping, frame_count=sequence.frame_count,
-            )
-            if output.is_relative_to(sequence.root.resolve()) or sequence.root.resolve().is_relative_to(output):
-                raise MLXUserError("Benchmark output must be separate from prepared sequence inputs.")
-        if not tracking.overwrite:
-            collisions = [output / name for name in ("summary.json", "summary.csv", "per_class.csv", "run_metadata.json")]
-            collisions.extend(output / s.key for s in sequences)
-            if any(p.exists() for p in collisions):
-                raise MLXUserError(f"Benchmark artifacts already exist under '{output}'. Pass --overwrite to replace them.")
+        prepared = self._preflight(sequences, output)
         require_motmetrics()
         if tracking.overwrite:
             (output / "per_class.csv").unlink(missing_ok=True)
-        detector = self.detector or CreateObjectDetector(ObjectDetectionRequest.from_config(tracking.detector_config())).execute()
+        detector = self.detector if self.detector is not None else create_tracking_detector(tracking, self.provider_registry)
         metadata = {
             "version": 1, "evaluation": "MLX tracking metrics (not official dataset protocols)",
             "evaluation_mode": tracking.evaluation_mode,
@@ -88,7 +78,7 @@ class BenchmarkTrackingDataset:
         try:
             for sequence in sequences:
                 emit(self.reporter, "info", f"Benchmarking {sequence.key} ({sequence.frame_count} frames).")
-                row = self._run_sequence(sequence, output / sequence.key, detector)
+                row = self._run_sequence(sequence, output / sequence.key, detector, prepared.pop(sequence.key, None))
                 rows.append(row)
                 self._write_summary(output, rows, False)
                 if row["status"] != "complete":
@@ -104,16 +94,53 @@ class BenchmarkTrackingDataset:
         write_json_atomic(output / "run_metadata.json", {**metadata, "complete": complete})
         return TrackingDatasetBenchmarkResult(output, tuple(rows), complete)
 
-    def _run_sequence(self, sequence, output, detector):
+    def _preflight(self, sequences, output):
+        tracking = self.request.tracking
+        prepared = {}
+        inputs = tracking_inputs(tracking)
+        summary_paths = [output / name for name in ("summary.json", "summary.csv", "per_class.csv", "run_metadata.json")]
+        protect_inputs(summary_paths, inputs)
+        for sequence in sequences:
+            destination = output / sequence.key
+            if destination.resolve() != destination:
+                raise MLXUserError(f"Benchmark sequence output cannot follow symlinks: {destination}")
+            outputs = session_outputs(destination, replay=True, metrics=True)
+            outputs.extend((destination / "compiled.avi", destination / "annotated.mp4"))
+            protect_inputs(outputs, inputs)
+            if tracking.ground_truth_format is not None and tracking.ground_truth_format != sequence.ground_truth_format:
+                raise MLXUserError(f"Ground-truth format conflicts with manifest for '{sequence.key}'.")
+            mapping = Path(tracking.class_map).expanduser() if tracking.class_map else sequence.class_map
+            if mapping is not None and mapping.resolve().is_relative_to(output):
+                raise MLXUserError("Benchmark class maps must be outside the output directory.")
+            annotations = prepare_tracking_ground_truth(
+                sequence.ground_truth, format=sequence.ground_truth_format, mode=tracking.evaluation_mode,
+                class_map_path=mapping, frame_count=sequence.frame_count,
+            )
+            if self.session_factory is RunTrackingVideo:
+                prepared[sequence.key] = annotations
+            if output.is_relative_to(sequence.root.resolve()) or sequence.root.resolve().is_relative_to(output):
+                raise MLXUserError("Benchmark output must be separate from prepared sequence inputs.")
+        if not tracking.overwrite:
+            collisions = list(summary_paths)
+            collisions.extend(output / s.key for s in sequences)
+            if any(p.exists() for p in collisions):
+                raise MLXUserError(f"Benchmark artifacts already exist under '{output}'. Pass --overwrite to replace them.")
+        return prepared
+
+    def _run_sequence(self, sequence, output, detector, prepared):
         request = self.request
         writer = source = None
         compiled = annotated = None
         sink = renderer = None
+        handed_off = False
         try:
             # Only remove artifacts owned by this command; unrelated files survive.
             # In particular, a cancelled overwrite must not retain old metrics.
             if request.tracking.overwrite:
-                for name in ("tracks.txt", "tracks.jsonl", "metrics.json", "replay.json", "replay.html", "compiled.avi", "annotated.mp4"):
+                stale = ["metrics.json"]
+                if not request.real_time_results:
+                    stale.extend(("compiled.avi", "annotated.mp4"))
+                for name in stale:
                     (output / name).unlink(missing_ok=True)
             if request.real_time_results:
                 emit(self.reporter, "info", f"Compiling and verifying lossless video for {sequence.key}.")
@@ -129,12 +156,18 @@ class BenchmarkTrackingDataset:
                 renderer = self.renderer_factory()
             else:
                 source = self.source_factory(sequence)
-            result = self.session_factory(
+            # Existing custom session factories may only accept the original keywords.
+            options = {"prepared_ground_truth": prepared} if prepared is not None else {}
+            if self.tracker_registry is not None:
+                options["tracker_registry"] = self.tracker_registry
+            session = self.session_factory(
                 replace(request.tracking, file_path=None, output_path=str(output), ground_truth=str(sequence.ground_truth),
                         ground_truth_format=sequence.ground_truth_format,
                         class_map=request.tracking.class_map or (str(sequence.class_map) if sequence.class_map else None)),
-                detector=detector, frame_source=source, frame_sink=sink, renderer=renderer, reporter=self.reporter,
-            ).execute()
+                detector=detector, frame_source=source, frame_sink=sink, renderer=renderer, reporter=self.reporter, **options,
+            )
+            handed_off = True
+            result = session.execute()
             if not result.stopped_by_user and result.frames_processed != sequence.frame_count:
                 raise MLXUserError(f"Sequence '{sequence.key}' ended before all expected frames were evaluated.")
             if writer is not None:
@@ -160,7 +193,7 @@ class BenchmarkTrackingDataset:
         finally:
             active_error = sys.exc_info()[1]
             cleanup_errors = []
-            for resource in (source, sink):
+            for resource in (() if handed_off else (source, sink)):
                 if resource is None:
                     continue
                 try:

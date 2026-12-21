@@ -26,6 +26,7 @@ class TrackingRequest:
     evaluation_mode: str = "class-agnostic"
     ground_truth_format: str | None = None
     class_map: str | None = None
+    replay: bool = True
 
     @classmethod
     def from_config(cls, config: Mapping[str, Any]) -> TrackingRequest:

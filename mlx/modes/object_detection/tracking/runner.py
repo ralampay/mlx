@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Any
 
 from mlx.core.exceptions import MLXUserError
-from mlx.core.commands import NullWorkflowReporter
+from mlx.core.commands import NullWorkflowReporter, emit
 from mlx.modes.object_detection.presentation import RichWorkflowReporter
 from mlx.modes.object_detection.streaming import OpenCVFrameSink
 from mlx.modes.object_detection.tracking.evaluate import EvaluateTracking
@@ -20,15 +20,18 @@ from mlx.modes.object_detection.tracking.presentation import (
     print_tracking_dataset_benchmark,
 )
 from mlx.modes.object_detection.tracking.preparation import PrepareTrackingBenchmarks
-from mlx.modes.object_detection.tracking.registry import list_trackers
+from mlx.modes.object_detection.tracking.registry import TrackerRegistry, list_trackers
 from mlx.modes.object_detection.tracking.requests import (
     TrackingBenchmarkRequest,
     TrackingRequest,
 )
 from mlx.modes.object_detection.tracking.session import RunTrackingVideo
+from mlx.modes.object_detection.providers import ProviderRegistry
+from mlx.modes.object_detection.tracking.replay import ExportTrackingReplay
 
 
-def run_tracking(config: dict[str, Any]):
+def run_tracking(config: dict[str, Any], *, tracker_registry: TrackerRegistry | None = None,
+                 provider_registry: ProviderRegistry | None = None):
     action = config.get("action") or "run"
     is_json = config.get("output_format") == "json"
     reporter = NullWorkflowReporter() if is_json else RichWorkflowReporter()
@@ -67,7 +70,7 @@ def run_tracking(config: dict[str, Any]):
             real_time_results=config.get("real_time_results", True),
         )
         result = BenchmarkTrackingDataset(
-            request, reporter=reporter,
+            request, reporter=reporter, tracker_registry=tracker_registry, provider_registry=provider_registry,
             display_factory=lambda: OpenCVFrameSink(title="MLX Tracking Benchmark", delay_ms=1),
             renderer_factory=TrackingTrajectoryRenderer,
         ).execute()
@@ -75,10 +78,28 @@ def run_tracking(config: dict[str, Any]):
             print_tracking_dataset_benchmark(result.sequences)
         return result
     if action == "ls-trackers":
-        trackers = list_trackers()
+        trackers = list_trackers(registry=tracker_registry)
         if not is_json:
             print_trackers(trackers)
         return trackers
+    if action == "export-replay":
+        if not config.get("file_path") or not config.get("output_path"):
+            raise MLXUserError("Replay export requires --file-path tracks.txt and --output DIRECTORY.")
+        if config.get("class_map") and not config.get("ground_truth"):
+            raise MLXUserError("Replay --class-map requires --ground-truth.")
+        result = ExportTrackingReplay(
+            predictions_path=Path(config["file_path"]).expanduser(),
+            output_dir=Path(config["output_path"]).expanduser(),
+            class_aware_path=Path(config["tracking_jsonl"]).expanduser() if config.get("tracking_jsonl") else None,
+            ground_truth_path=Path(config["ground_truth"]).expanduser() if config.get("ground_truth") else None,
+            ground_truth_format=config.get("ground_truth_format") or "mot",
+            class_map_path=Path(config["class_map"]).expanduser() if config.get("class_map") else None,
+            frame_count=config.get("frame_count"), fps=config.get("replay_fps", 30.0),
+            frame_width=config.get("replay_width"), frame_height=config.get("replay_height"),
+            overwrite=bool(config.get("overwrite", False)),
+        ).execute()
+        emit(reporter, "success", f"Saved replay to {result.html_path} and {result.data_path}.")
+        return result
     if action == "export-mot":
         source_path = config.get("tracking_jsonl")
         output_path = config.get("output_path")
@@ -109,6 +130,7 @@ def run_tracking(config: dict[str, Any]):
         )
         result = RunTrackingVideo(
             request,
+            tracker_registry=tracker_registry, provider_registry=provider_registry,
             frame_sink=sink,
             renderer=annotate_tracks if sink is not None else None,
             reporter=reporter,
@@ -118,5 +140,5 @@ def run_tracking(config: dict[str, Any]):
         return result
     raise MLXUserError(
         f"Unsupported action '{action}' for track. Available actions: "
-        "benchmark, build-dataset, evaluate, export-mot, ls-trackers, run."
+        "benchmark, build-dataset, evaluate, export-mot, export-replay, ls-trackers, run."
     )

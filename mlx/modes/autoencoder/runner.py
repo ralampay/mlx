@@ -23,13 +23,13 @@ def _reporter(config):
     )
 
 
-def _train(config: dict[str, Any]):
+def _train(config: dict[str, Any], **registries):
     values = _mode_defaults(config, training=True)
     values["loss"] = values.get("loss") or "mse"
     for key in ("autoencoder_config", "loss_config"):
         values[key] = load_component_options(values.get(key), purpose=key)
     return TrainAutoencoder(
-        AutoencoderTrainRequest.from_config(values), reporter=_reporter(config)
+        AutoencoderTrainRequest.from_config(values), reporter=_reporter(config), **registries
     ).execute()
 
 
@@ -60,15 +60,15 @@ def _mode_defaults(config: dict[str, Any], *, training: bool) -> dict[str, Any]:
     return values
 
 
-def _list_models(config: dict[str, Any]):
-    values = ListAutoencoderModels().execute()
+def _list_models(config: dict[str, Any], **options):
+    values = ListAutoencoderModels(**options).execute()
     if config.get("output_format") != "json":
         display_inventory("Autoencoder Models", values)
     return values
 
 
-def _list_losses(config: dict[str, Any]):
-    values = ListAutoencoderLosses().execute()
+def _list_losses(config: dict[str, Any], **options):
+    values = ListAutoencoderLosses(**options).execute()
     if config.get("output_format") != "json":
         display_inventory("Autoencoder Loss Functions", values)
     return values
@@ -83,7 +83,7 @@ ACTION_HANDLERS = {
 }
 
 
-def run_autoencoder(config: dict[str, Any]):
+def run_autoencoder(config: dict[str, Any], *, model_registry=None, loss_registry=None):
     config = with_explicit_options(config)
     action = config.get("action") or "ls-models"
     handler = ACTION_HANDLERS.get(action)
@@ -93,7 +93,17 @@ def run_autoencoder(config: dict[str, Any]):
             + ", ".join(sorted(ACTION_HANDLERS))
             + "."
         )
-    return handler(config)
+    options = {}
+    if action == "train":
+        if model_registry is not None:
+            options["model_registry"] = model_registry
+        if loss_registry is not None:
+            options["loss_registry"] = loss_registry
+    elif action == "ls-models" and model_registry is not None:
+        options["registry"] = model_registry
+    elif action in {"ls-loss-functions", "ls-losses"} and loss_registry is not None:
+        options["registry"] = loss_registry
+    return handler(config, **options)
 
 
 __all__ = ["run_autoencoder"]

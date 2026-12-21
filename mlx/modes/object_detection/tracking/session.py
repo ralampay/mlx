@@ -9,9 +9,8 @@ import numpy as np
 
 from mlx.core.commands import NullWorkflowReporter, WorkflowReporter, emit
 from mlx.core.exceptions import MLXUserError
-from mlx.modes.object_detection.commands import CreateObjectDetector
+from mlx.modes.object_detection.providers import ProviderRegistry
 from mlx.modes.object_detection.models import DetectionAdapter
-from mlx.modes.object_detection.requests import ObjectDetectionRequest
 from mlx.modes.object_detection.streaming import (
     FrameSink,
     FrameSource,
@@ -19,20 +18,22 @@ from mlx.modes.object_detection.streaming import (
     MetadataFrameSource,
     OpenCVFrameSource,
 )
+from mlx.modes.object_detection.tracking.artifacts import protect_inputs, session_outputs, tracking_inputs
 from mlx.modes.object_detection.tracking.class_aware import TrackingResultWriter
 from mlx.modes.object_detection.tracking.detection import (
-    RunObjectDetectionTrackingCommand,
+    RunObjectDetectionTrackingCommand, create_tracking_detector,
 )
 from mlx.modes.object_detection.tracking.evaluation import (
     TrackingBenchmarkResult,
     require_motmetrics,
 )
 from mlx.modes.object_detection.tracking.evaluate import EvaluateTracking, ClassAwareTrackingEvaluationResult
-from mlx.modes.object_detection.tracking.ground_truth import prepare_tracking_ground_truth, validate_evaluation_options
+from mlx.modes.object_detection.tracking.ground_truth import (
+    PreparedTrackingGroundTruth, prepare_tracking_ground_truth, validate_evaluation_options,
+)
 from mlx.modes.object_detection.tracking.models import TrackingFrameResult
-from mlx.modes.object_detection.tracking.mot import MOTResultWriter
-from mlx.modes.object_detection.tracking.protocols import TrackingAlgorithm
-from mlx.modes.object_detection.tracking.registry import CreateTrackingAlgorithm
+from mlx.modes.object_detection.tracking.protocols import TrackingAlgorithm, TrackingWriter
+from mlx.modes.object_detection.tracking.registry import CreateTrackingAlgorithm, TrackerRegistry
 from mlx.modes.object_detection.tracking.replay import (
     ExportTrackingReplay,
     TrackingReplayResult,
@@ -64,21 +65,28 @@ class _ProcessedTrackingVideo:
 
 
 class RunTrackingVideo:
-    """Run detection and stateful tracking over a video and persist MOT results."""
+    """Own the source, tracker and display from execute() through frame cleanup."""
 
     def __init__(
         self,
         request: TrackingRequest,
         *,
+        tracker_registry: TrackerRegistry | None = None,
+        provider_registry: ProviderRegistry | None = None,
         detector: DetectionAdapter | None = None,
         algorithm: TrackingAlgorithm | None = None,
         frame_source: FrameSource | None = None,
         frame_sink: FrameSink | None = None,
         renderer: Callable[[np.ndarray, TrackingFrameResult], np.ndarray] | None = None,
-        writer: MOTResultWriter | TrackingResultWriter | None = None,
+        writer: TrackingWriter | None = None,
+        evaluator_factory: Callable = EvaluateTracking,
+        replay_factory: Callable = ExportTrackingReplay,
+        prepared_ground_truth: PreparedTrackingGroundTruth | None = None,
         reporter: WorkflowReporter | None = None,
     ) -> None:
         self.request = request
+        self.tracker_registry = tracker_registry
+        self.provider_registry = provider_registry
         self.detector = detector
         self.algorithm = algorithm
         self.frame_source = frame_source
@@ -87,44 +95,48 @@ class RunTrackingVideo:
         self.frame_sink = frame_sink
         self.renderer = renderer
         self.writer = writer
+        self.evaluator_factory = evaluator_factory
+        self.replay_factory = replay_factory
+        self.prepared_ground_truth = prepared_ground_truth
         self.reporter = reporter or NullWorkflowReporter()
 
     def execute(self) -> TrackingRunResult:
-        video_path, output_dir = self._validate_request()
-        source_label = str(video_path) if video_path is not None else "injected frame source"
-        # A cancelled replacement run must not expose metrics from the previous run.
-        if self.request.overwrite:
-            try:
-                (output_dir / "metrics.json").unlink(missing_ok=True)
-            except OSError as exc:
-                raise MLXUserError(f"Unable to remove previous tracking metrics in '{output_dir}': {exc}") from exc
-        algorithm = self._create_algorithm()
-        tracker_label = (
-            self.request.tracker
-            if self.algorithm is None
-            else type(algorithm).__name__
-        )
-        detector = self._create_detector()
-        source = self._create_source(video_path)
-        source_metadata = self._source_metadata(source)
-        writer = self._create_writer(output_dir)
-        tracking = RunObjectDetectionTrackingCommand(
-            detection_model=detector,
-            algorithm=algorithm,
-            class_ids=self.request.track_class_ids,
-        )
+        source = self.frame_source
+        algorithm = self.algorithm
+        try:
+            video_path, output_dir, prepared = self._validate_request()
+            source_label = str(video_path) if video_path is not None else "injected frame source"
+            algorithm = self._create_algorithm()
+            tracker_label = (
+                self.request.tracker
+                if self.algorithm is None
+                else type(algorithm).__name__
+            )
+            detector = self._create_detector()
+            source = self._create_source(video_path)
+            source_metadata = self._source_metadata(source) if self.request.replay else FrameSourceMetadata()
+            writer = self._create_writer(output_dir)
+            if self.request.overwrite:
+                self._remove_stale_outputs(output_dir)
+            tracking = RunObjectDetectionTrackingCommand(
+                detection_model=detector,
+                algorithm=algorithm,
+                class_ids=self.request.track_class_ids,
+            )
 
-        emit(
-            self.reporter,
-            "info",
-            f"Tracking '{source_label}' with {tracker_label}.",
-        )
-        processed = self._process_frames(
-            source_label=source_label,
-            source=source,
-            writer=writer,
-            tracking=tracking,
-        )
+            emit(
+                self.reporter,
+                "info",
+                f"Tracking '{source_label}' with {tracker_label}.",
+            )
+            processed = self._process_frames(
+                source_label=source_label,
+                source=source,
+                writer=writer,
+                tracking=tracking,
+            )
+        finally:
+            self._cleanup_session(source=source, algorithm=algorithm, active_error=sys.exc_info()[1])
         if processed.stopped_by_user and self.request.ground_truth:
             emit(
                 self.reporter,
@@ -135,12 +147,14 @@ class RunTrackingVideo:
             metrics_path, benchmark = None, None
         else:
             metrics_path, benchmark = self._run_benchmark(
+                prepared=prepared,
                 output_dir=output_dir,
                 predictions_path=processed.output_path,
                 frames_processed=processed.frames_processed,
                 class_aware_path=processed.class_aware_output_path,
             )
         replay = self._export_replay(
+            prepared=prepared,
             output_dir=output_dir,
             predictions_path=processed.output_path,
             processed=processed,
@@ -149,7 +163,7 @@ class RunTrackingVideo:
             class_aware_path=processed.class_aware_output_path,
             source_name=video_path.name if video_path is not None else source_label,
             tracker_label=tracker_label,
-        )
+        ) if self.request.replay else None
 
         class_aware_summary = (
             f" Class-aware records: {processed.class_aware_output_path}."
@@ -160,9 +174,9 @@ class RunTrackingVideo:
             self.reporter,
             "success",
             f"Tracked {processed.frames_processed} frame(s) and wrote "
-            f"{writer.rows_written} MOT row(s) to {processed.output_path}."
+            f"{writer.rows_written} tracking row(s) to {processed.output_path}."
             f"{class_aware_summary} "
-            f"Offline replay: {replay.html_path}.",
+            + (f"Offline replay: {replay.html_path}." if replay else ""),
         )
         return TrackingRunResult(
             frames_processed=processed.frames_processed,
@@ -171,21 +185,35 @@ class RunTrackingVideo:
             metrics_path=metrics_path,
             benchmark=benchmark,
             stopped_by_user=processed.stopped_by_user,
-            replay_data_path=replay.data_path,
-            replay_html_path=replay.html_path,
+            replay_data_path=replay.data_path if replay else None,
+            replay_html_path=replay.html_path if replay else None,
             class_aware_output_path=processed.class_aware_output_path,
         )
 
+    def _remove_stale_outputs(self, output_dir: Path) -> None:
+        # A cancelled replacement must not expose metrics from the previous run.
+        stale = ["metrics.json"]
+        if not self.request.replay:
+            stale.extend(("replay.json", "replay.html"))
+        for name in stale:
+            try:
+                (output_dir / name).unlink(missing_ok=True)
+            except OSError as exc:
+                raise MLXUserError(f"Unable to remove stale tracking artifact '{output_dir / name}': {exc}") from exc
+
     def _create_algorithm(self) -> TrackingAlgorithm:
-        return self.algorithm or CreateTrackingAlgorithm(
+        if self.algorithm is not None:
+            return self.algorithm
+        return CreateTrackingAlgorithm(
             tracker=self.request.tracker,
+            registry=self.tracker_registry,
             config_path=self.request.tracker_config,
         ).execute()
 
     def _create_detector(self) -> DetectionAdapter:
-        return self.detector or CreateObjectDetector(
-            ObjectDetectionRequest.from_config(self.request.detector_config())
-        ).execute()
+        if self.detector is not None:
+            return self.detector
+        return create_tracking_detector(self.request, self.provider_registry)
 
     def _create_source(self, video_path: Path | None) -> FrameSource:
         if self.frame_source is not None:
@@ -197,8 +225,10 @@ class RunTrackingVideo:
     def _create_writer(
         self,
         output_dir: Path,
-    ) -> MOTResultWriter | TrackingResultWriter:
-        return self.writer or TrackingResultWriter(
+    ) -> TrackingWriter:
+        if self.writer is not None:
+            return self.writer
+        return TrackingResultWriter(
             output_dir=output_dir,
             overwrite=self.request.overwrite,
         )
@@ -208,7 +238,7 @@ class RunTrackingVideo:
         *,
         source_label: str,
         source: FrameSource,
-        writer: MOTResultWriter | TrackingResultWriter,
+        writer: TrackingWriter,
         tracking: RunObjectDetectionTrackingCommand,
     ) -> _ProcessedTrackingVideo:
         frames_processed = 0
@@ -258,32 +288,21 @@ class RunTrackingVideo:
                 ),
             )
         finally:
-            self._cleanup_session(
-                source=source,
-                tracking=tracking,
-                writer=writer,
-                abort_writer=writer_started and not finalized,
-                active_error=sys.exc_info()[1],
-            )
+            if writer_started and not finalized:
+                self._cleanup_operations([("remove incomplete output", writer.abort)], sys.exc_info()[1])
 
-    def _cleanup_session(
-        self,
-        *,
-        source: FrameSource,
-        tracking: RunObjectDetectionTrackingCommand,
-        writer: MOTResultWriter | TrackingResultWriter,
-        abort_writer: bool,
-        active_error: BaseException | None,
-    ) -> None:
-        cleanup_failures: list[tuple[str, Exception]] = []
-        operations = [
-            ("release frame source", source.release),
-            ("reset tracker", tracking.reset),
-        ]
+    def _cleanup_session(self, *, source, algorithm, active_error):
+        operations = []
+        if source is not None:
+            operations.append(("release frame source", source.release))
+        if algorithm is not None:
+            operations.append(("reset tracker", algorithm.reset))
         if self.frame_sink is not None:
             operations.append(("close tracking display", self.frame_sink.close))
-        if abort_writer:
-            operations.append(("remove incomplete output", writer.abort))
+        self._cleanup_operations(operations, active_error)
+
+    def _cleanup_operations(self, operations, active_error):
+        cleanup_failures: list[tuple[str, Exception]] = []
         # Attempt every cleanup operation while preserving the primary workflow error.
         for action, operation in operations:
             try:
@@ -305,6 +324,7 @@ class RunTrackingVideo:
         self,
         *,
         output_dir: Path,
+        prepared: PreparedTrackingGroundTruth | None,
         predictions_path: Path,
         frames_processed: int,
         class_aware_path: Path | None,
@@ -317,7 +337,8 @@ class RunTrackingVideo:
         use_jsonl = class_aware_path is not None and (
             self.request.evaluation_mode == "class-aware" or self.request.ground_truth_format == "mlx-jsonl"
         )
-        benchmark = EvaluateTracking(
+        benchmark = self.evaluator_factory(
+            prepared_ground_truth=prepared,
             ground_truth_path=Path(self.request.ground_truth).expanduser(),
             predictions_path=class_aware_path if use_jsonl else predictions_path,
             prediction_format="mlx-jsonl" if use_jsonl else "mot",
@@ -349,6 +370,7 @@ class RunTrackingVideo:
         self,
         *,
         output_dir: Path,
+        prepared: PreparedTrackingGroundTruth | None,
         predictions_path: Path,
         processed: _ProcessedTrackingVideo,
         source_metadata: FrameSourceMetadata,
@@ -357,7 +379,8 @@ class RunTrackingVideo:
         source_name: str,
         tracker_label: str,
     ) -> TrackingReplayResult:
-        return ExportTrackingReplay(
+        return self.replay_factory(
+            prepared_ground_truth=prepared,
             predictions_path=predictions_path,
             class_aware_path=class_aware_path,
             ground_truth_path=(
@@ -386,7 +409,7 @@ class RunTrackingVideo:
             overwrite=self.request.overwrite,
         ).execute()
 
-    def _validate_request(self) -> tuple[Path | None, Path]:
+    def _validate_request(self) -> tuple[Path | None, Path, PreparedTrackingGroundTruth | None]:
         if not self.request.file_path and self.frame_source is None:
             raise MLXUserError(
                 "Tracking requires --file-path pointing to an input video."
@@ -407,15 +430,12 @@ class RunTrackingVideo:
         if any(class_id < 0 for class_id in self.request.track_class_ids):
             raise MLXUserError("--track-class-id values must be zero or greater.")
         output_dir = Path(self.request.output_path).expanduser()
-        output_paths = [output_dir / "tracks.txt", output_dir / "tracks.jsonl"]
-        output_paths.extend((output_dir / "replay.json", output_dir / "replay.html"))
-        if self.request.ground_truth:
-            output_paths.append(output_dir / "metrics.json")
-        input_paths = {Path(value).expanduser().resolve() for value in (
-            self.request.file_path, self.request.model_path, self.request.ground_truth, self.request.class_map
-        ) if value}
-        if any(path.resolve() in input_paths for path in output_paths):
-            raise MLXUserError("Tracking output artifacts must not replace input files.")
+        output_paths = session_outputs(
+            output_dir, writer=self.writer,
+            replay=self.request.replay or self.request.overwrite,
+            metrics=bool(self.request.ground_truth) or self.request.overwrite,
+        )
+        protect_inputs(output_paths, tracking_inputs(self.request))
         if not self.request.overwrite:
             existing = next((path for path in output_paths if path.exists()), None)
             if existing is not None:
@@ -427,13 +447,18 @@ class RunTrackingVideo:
                                     Path(self.request.class_map) if self.request.class_map else None)
         if not self.request.ground_truth and (self.request.evaluation_mode == "class-aware" or self.request.class_map):
             raise MLXUserError("Evaluation options require --ground-truth.")
+        if self.prepared_ground_truth is not None and not self.request.ground_truth:
+            raise MLXUserError("Provide the ground-truth source path for prepared tracking annotations.")
         if self.request.ground_truth:
             ground_truth_path = Path(self.request.ground_truth).expanduser()
-            prepare_tracking_ground_truth(
+            prepared = self.prepared_ground_truth or prepare_tracking_ground_truth(
                 ground_truth_path, format=self.request.ground_truth_format or "mot", mode=self.request.evaluation_mode,
                 class_map_path=Path(self.request.class_map).expanduser() if self.request.class_map else None,
             )
-            if self.request.evaluation_mode == "class-aware" and self.writer is not None and not hasattr(self.writer, "class_aware_output_path"):
+            if self.request.evaluation_mode == "class-aware" and self.writer is not None and getattr(self.writer, "class_aware_output_path", None) is None:
                 raise MLXUserError("Class-aware evaluation requires a writer that produces tracks.jsonl.")
-            require_motmetrics()
-        return video_path, output_dir
+            if self.evaluator_factory is EvaluateTracking:
+                require_motmetrics()
+        else:
+            prepared = None
+        return video_path, output_dir, prepared

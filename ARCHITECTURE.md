@@ -154,6 +154,14 @@ its historical default-model size and explicit-model defaults, while explicit 25
 are now honored. Their composition factories use `core.extensions.deferred_callable` so metadata
 listing never imports training, inference, OpenCV, or plotting code.
 
+Python runners accept optional keyword-only registries and keep them separate from CLI
+configuration and serialized requests. Segmentation and time series accept `model_registry`.
+Autoencoder training and inventories accept `model_registry` and `loss_registry`.
+Text embedding accepts `backend_registry` for embedding, `metric_registry` for retrieval
+benchmarks, and `vector_store_registry` for both, including their respective inventories.
+These overrides leave checkpoint trust rules and legacy CSV workflows unchanged.
+Registration returns a new mode-owned registry. The default inventories remain isolated.
+
 The CLI applies the selected default action before dispatch. Local
 `--format json` attaches null reporters and suppresses Rich/display presenters; the top-level
 boundary serializes the returned structured result once.
@@ -463,6 +471,21 @@ an optional JSON configuration. The built-in registry is immutable, and applicat
 creating and injecting a new `TrackerRegistry` rather than changing process-wide state. SORT and
 ByteTrack are the built-in reference implementations.
 
+`run_tracking`, `RunTrackingVideo` and `BenchmarkTrackingDataset` accept keyword-only
+`tracker_registry` and `provider_registry` overrides. Listing uses the supplied tracker
+inventory. Directly injected algorithms and detectors take precedence. Dataset benchmarks
+share one detector and create a new tracker per sequence. The benchmark owns resources
+during setup. Once the session starts executing, it owns source release, tracker reset,
+and display closure, including on setup failure. Benchmark video finalization stays with
+the benchmark command.
+
+The built-in trackers accept a `motion_factory` that builds one prediction/update model
+per new track and an `association` callable returning matched and unmatched indices.
+`algorithms.lifecycle` allocates identities, predicts, expires tracks and builds snapshots.
+`algorithms.association` keeps maximum total IoU as the default (`iou`).
+The opt-in `threshold-aware` policy maximizes the count of eligible matches first,
+then total eligible IoU. ByteTrack applies the selected policy in both confidence stages.
+
 External plugins implement `update(*, frame_index, detections, frame=None)` and `reset()`;
 no inheritance or built-in registration is required for an import reference. Commands
 load these classes from separately installed Python packages in the same environment;
@@ -475,6 +498,19 @@ decoding or output serialization. Standalone examples are documented in the
 [Deep SORT guide](guides/tracking-plugin-deep-sort.md). These examples introduce no new
 runtime interface or dependencies into MLX.
 
+The registry checks callable signatures when available. The frame command rejects
+invalid snapshots, mismatched frame numbers and nonpositive or noninteger identities
+before forwarding results to a writer. `TrackingWriter` describes the streaming
+start/write/finalize/abort lifecycle, output path and row count. Writers can additionally
+expose `class_aware_output_path` for labeled evaluation. The default postprocessors read
+MOT and optional JSONL. Sessions can inject `evaluator_factory` and `replay_factory`
+with the corresponding command constructor contracts.
+
+The tracking artifacts module checks output collisions against all inputs including tracker
+configuration and paths scheduled for stale-file cleanup. Predictions and replay each
+publish a pair of files. If the second replacement fails, the first is rolled back.
+This handles ordinary publication failures and does not guarantee crash recovery.
+
 Tracking output has two synchronized projections with 1-based frame and track IDs.
 `tracks.jsonl` is the versioned, provider-neutral source that retains class ID, optional label,
 confidence, and `xyxy` geometry. `tracks.txt` is a strict headerless 10-column MOTChallenge file
@@ -483,9 +519,11 @@ writers so tracker classes remain unaware of serialization. `ExportMOTFromClassA
 validates the JSONL and can select classes while recreating the standard MOT projection. Only
 confirmed tracks observed in the current frame are persisted; lost and tentative state remain
 algorithm details. Benchmarking ignores unavailable world coordinates and reports MOTA, mean
-matched IoU, IDF1, precision, recall, false positives, misses, and identity switches. Session
-memory is bounded by active/lost tracks and current-frame detections; video frames and complete
-trajectory histories are not retained.
+matched IoU, IDF1, precision, recall, false positives, misses, and identity switches. The online loop
+retains active/lost tracks and current-frame detections. Offline scoring and replay
+can materialize complete prediction histories. `TrackingRequest.replay` defaults to true.
+`--no-replay` skips replay generation and `track --action export-replay` can generate
+it later using a saved MOT file and optional JSONL sidecar.
 
 `ground_truth` owns the separate `mlx.tracking.ground-truth/v1` JSONL annotation
 schema, immutable normalized records, strict identity/geometry validation, and optional
@@ -536,6 +574,10 @@ and ground-truth paths, media kind, geometry, FPS, and increasing zero-based sou
 Optional `ground_truth_format` (default `mot`) and sequence-relative `class_map` fields
 extend version 1 without changing old manifests. A CLI format must agree with manifests;
 a CLI map overrides manifest maps. All sequence annotations are preflighted before inference.
+`prepare_tracking_ground_truth` returns a `PreparedTrackingGroundTruth` tuple with
+immutable normalized records and a read-only mapping. The benchmark releases each
+cached entry as it hands it to its session. Evaluation checks the actual decoded frame
+count and replay clips cancelled runs using the same prepared annotations.
 Evaluation frame IDs are contiguous and one-based. `SequenceFrameSource` owns numeric image
 ordering and sequential video selection. PersonPath22 selects explicitly annotated frames and
 visible person boxes; manifests document the simplified policy and identity mappings.

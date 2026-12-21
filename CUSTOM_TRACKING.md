@@ -33,7 +33,9 @@ mlx/modes/object_detection/tracking/
 ├── replay.py                 portable replay projection command
 ├── session.py                complete video workflow
 └── algorithms/
-    ├── motion.py             shared Kalman, IoU, and association code
+    ├── motion.py             Kalman filter and individual motion tracks
+    ├── lifecycle.py          identity allocation, prediction and expiry
+    ├── association.py        IoU scoring and assignment policies
     ├── sort.py               built-in SORT example
     └── bytetrack.py          built-in ByteTrack example
 ```
@@ -1032,14 +1034,33 @@ the tracker can use its second association stage.
 
 ### Shared motion and association
 
-Modify `algorithms/motion.py` only when the change should affect both built-ins. It
-owns:
+Both trackers accept an `association` option. The default `iou` maximizes total
+IoU before filtering pairs. To maximize the number of eligible matches and use
+total IoU to break ties, pass this JSON object through `--tracker-config`.
 
-- the constant-velocity bounding-box Kalman filter;
-- mutable `MotionTrack` lifecycle state;
-- class-aware IoU/Hungarian association;
-- box IoU calculations;
-- common threshold validation.
+```json
+{"association": "threshold-aware", "iou_threshold": 0.3}
+```
+
+Python callers can pass an association callable with the signature
+`(tracks, detections, *, iou_threshold)`. Return matched index pairs, unmatched
+track indices and unmatched detection indices in that order. Indices refer to
+the supplied sequences, including ByteTrack's second-stage subset.
+A `motion_factory` receives an initial `BoundingBox` and returns a fresh object
+whose `predict()` and `update(box)` methods both return a `BoundingBox`.
+
+For an application-local alias, pass an immutable registry to the runner.
+
+```python
+from mlx.modes.object_detection.tracking import register_tracker
+from mlx.modes.object_detection.tracking.runner import run_tracking
+
+trackers = register_tracker("research", "my_package.tracking:ResearchTracker")
+run_tracking({"action": "ls-trackers"}, tracker_registry=trackers)
+```
+
+Pass the same registry to `run` and `benchmark` with `tracker="research"`.
+An optional `provider_registry` selects application-specific detector providers.
 
 A shared change must be tested against both SORT and ByteTrack. If behavior is
 specific to only one algorithm, keep it in that algorithm's module instead.

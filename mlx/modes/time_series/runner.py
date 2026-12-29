@@ -14,7 +14,8 @@ from .registry import TemporalModelRegistry
 from .requests import BenchmarkRequest, SynthesizeRequest, TrainRequest
 
 
-def run_time_series(config):
+def run_time_series(config, *, model_registry: TemporalModelRegistry | None = None):
+    options = {"registry": model_registry} if model_registry is not None else {}
     values = with_explicit_options(config)
     explicit = values["_explicit_options"]
     for key, default in {
@@ -30,7 +31,7 @@ def run_time_series(config):
             values[key] = default
     action = values.get("action") or "ls-models"
     if action == "ls-models":
-        result = TemporalModelRegistry().inventory()
+        result = (model_registry or TemporalModelRegistry()).inventory()
     elif action == "train":
         columns = values.get("feature_columns") or ()
         widths = values.get("hidden_dims", (64, 128))
@@ -58,15 +59,15 @@ def run_time_series(config):
             else RichTemporalReporter()
         )
         result = TrainTimeSeriesGenerator(
-            TrainRequest.from_config(values), reporter=reporter
+            TrainRequest.from_config(values), reporter=reporter, **options
         ).execute()
     elif action == "synthesize":
         if "random_seed" not in explicit:
             values["random_seed"] = 123
-        result = SynthesizeTimeSeries(SynthesizeRequest.from_config(values)).execute()
+        result = SynthesizeTimeSeries(SynthesizeRequest.from_config(values), **options).execute()
     elif action == "benchmark":
         result = BenchmarkSyntheticTimeSeries(
-            BenchmarkRequest.from_config(values)
+            BenchmarkRequest.from_config(values), **options
         ).execute()
     else:
         raise MLXUserError(

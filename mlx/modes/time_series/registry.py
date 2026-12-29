@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 
 from mlx.core.exceptions import MLXUserError
-from mlx.core.extensions import load_reference
+from mlx.core.extensions import load_reference, validate_reference
 
 BUILTINS = MappingProxyType(
     {
@@ -22,6 +22,12 @@ class TemporalModelRegistry:
 
     def __post_init__(self):
         object.__setattr__(self, "entries", MappingProxyType(dict(self.entries)))
+
+    def register(self, name: str, definition: str) -> "TemporalModelRegistry":
+        if not name.strip():
+            raise ValueError("Temporal registration requires a name and package.module:Definition.")
+        validate_reference(definition)
+        return TemporalModelRegistry({**self.entries, name.strip(): definition.strip()})
 
     def resolve(self, name):
         if name not in self.entries:

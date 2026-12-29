@@ -116,7 +116,28 @@ class CreateTrackingAlgorithm:
             raise MLXUserError(
                 f"Tracker '{self.tracker}' must implement update(...) and reset()."
             )
+        self._validate_methods(algorithm)
         return algorithm
+
+    def _validate_methods(self, algorithm: TrackingAlgorithm) -> None:
+        for method, kwargs in (
+            (algorithm.update, {"frame_index": 1, "detections": (), "frame": None}),
+            (algorithm.reset, {}),
+        ):
+            if not callable(method):
+                raise MLXUserError(f"Tracker '{self.tracker}' requires callable update and reset methods.")
+            try:
+                signature = inspect.signature(method)
+            except (TypeError, ValueError):
+                # Some native extensions expose no Python signature.
+                continue
+            try:
+                signature.bind(**kwargs)
+            except TypeError as exc:
+                raise MLXUserError(
+                    f"Tracker '{self.tracker}' must accept update(*, frame_index, detections, frame) "
+                    f"and reset(): {exc}"
+                ) from exc
 
     def _resolve_class_path(self) -> str:
         normalized = (self.tracker or "bytetrack").strip()

@@ -123,28 +123,28 @@ class GenerateTransferReport:
             ] = row["mAP50_95"]
         result = []
         for (dataset, slice_name), methods in sorted(groups.items()):
-            candidate = methods["drax-hybrid"]
+            trained = [name for name in methods if name != "frozen"]
+            if not trained:
+                continue
+            reference = trained[0]
+            candidate = methods[reference]
             seeds = sorted(candidate)
             for method, baseline in sorted(methods.items()):
-                if method == "drax-hybrid":
+                if method == reference:
                     continue
                 if method != "frozen" and sorted(baseline) != seeds:
                     raise MLXUserError(f"Unpaired seeds for {dataset}/{method}")
                 a, b = [candidate[s] for s in seeds], [
                     baseline[None if method == "frozen" else s] for s in seeds
                 ]
-                if None in a or None in b:
+                if len(seeds) < 2 or None in a or None in b:
                     continue
-                family = (
-                    "primary"
-                    if slice_name == "all" and method == "lora"
-                    else ("secondary" if slice_name == "all" else "exploratory")
-                )
+                family = "overall" if slice_name == "all" else "exploratory"
                 result.append(
                     {
                         "dataset": dataset,
                         "slice": slice_name,
-                        "candidate": "drax-hybrid",
+                        "candidate": reference,
                         "baseline": method,
                         "family": family,
                         **AnalyzePairedSuperiority(a, b).execute(),
@@ -158,9 +158,9 @@ class GenerateTransferReport:
 
     def _write_report(self, summaries, comparisons, datasets):
         lines = [
-            "# Zero-shot target-domain transfer: YOLOX-L adapters",
+            "# Zero-shot target-domain transfer",
             "",
-            "No target-domain training or checkpoint selection was performed. All six classes are known to the foundation; zero-shot refers to the target domain, not unseen classes.",
+            "No target-domain training or checkpoint selection was performed. All target classes are known to the foundation; zero-shot refers to the target domain, not unseen classes.",
             "",
             "## Complete comparison",
             "",
@@ -177,28 +177,23 @@ class GenerateTransferReport:
             lines.append(
                 f"| {r['dataset']} | {r['method']} | {r['seeds']} | {100*r['mAP50_95']:.2f}{sd} | {100*r['mAP50']:.2f} | {small} | {r['latency_median_ms']:.2f} | {r['images_per_second']:.1f} | {r['peak_cuda_allocated_mib']:.0f} | {r['trainable_params_at_training']:.0f} |"
             )
-        lines += ["", "## Drax hybrid versus LoRA", ""]
+        lines += ["", "## Paired overall differences", ""]
         for row in comparisons:
-            if row["family"] != "primary":
+            if row["family"] != "overall":
                 continue
-            direction = "higher" if row["mean_difference"] > 0 else "lower"
             lines.append(
-                f"- {row['dataset']}: hybrid mAP is {abs(100*row['mean_difference']):.2f} percentage points {direction}; paired 95% CI [{100*row['ci95_low']:.2f}, {100*row['ci95_high']:.2f}], two-sided t-test Holm p={row['holm_p']:.4g}; exact sign-flip p={row['exact_sign_flip_p']:.4g}."
+                f"- {row['dataset']} / {row['candidate']} minus {row['baseline']} "
+                f"mAP difference {100*row['mean_difference']:.2f} percentage points "
+                f"(95% CI [{100*row['ci95_low']:.2f}, {100*row['ci95_high']:.2f}], "
+                f"Holm p={row['holm_p']:.4g})."
             )
         lines += [
             "",
-            "The hybrid's compressed spatial branches may help shifted local appearances and context, whereas LoRA supplies only a low-rank update at these 1×1 convolutions. These results test the combined trained models, not the causal contribution of individual branches. Any accuracy gain must be weighed against the hybrid's greater parameter count, memory, and latency above.",
-            "",
             "## Protocol and limitations",
             "",
-            "- 640×640 FP32 CUDA; no AMP, TTA, or CUDA graphs. Confidence 0.001, NMS IoU 0.6, post-NMS cap 300; standard COCO AP/AR100. Fixed P/R/F1 and gallery: confidence 0.25, IoU 0.50, COCO category-wise cap 100 and crowd-ignore semantics.",
-            "- Model selection uses prior DAWN validation only. Foundation runs once; five adapter seeds are paired by training seed. Mean confidence intervals describe seed variability conditional on these fixed datasets, not generalization to new scenes.",
-            "- Two primary hybrid–LoRA tests use Holm correction. Other overall comparisons form a separate secondary family; all slice tests share an exploratory Holm family. Intervals are unadjusted. With five seeds the minimum two-sided exact sign-flip p is 0.0625; non-significance does not demonstrate equivalence.",
-            "- MRTMD has only three videos. Per-video and leave-one-video-out rows are sensitivity analyses, not thousands of independent observations; no frame-level significance tests are used.",
-            "- ACDC native crowd flags and segmentation-derived areas are retained. MRTMD uses corrected box areas. Object-size metrics are valid within each dataset but not perfectly comparable between their area conventions.",
-            "- Validation/test aliases are evaluated only once. Exact-hash provenance checks do not rule out near duplicates or unknown pretraining overlap.",
-            "- Latency uses 128 metadata-stratified images × three repetitions, ten warmups; the deterministic interleaved run order reduces but cannot eliminate thermal/background-load effects. Memory is inference memory, not training memory.",
-            "- Gallery highlights include improvements, regressions, and near-ties ranked by mean-five-seed image F1. Fixed seed-1 panels are illustrative, never a target-selected best seed. Empty-GT images remain in scoring and the complete gallery.",
+            "- The first configured trained method is the reference. Comparisons pair training seeds and reuse the frozen score.",
+            "- Overall tests and slice tests use separate Holm corrections. Seed intervals are conditional on the input datasets.",
+            "- Exact hashes cannot exclude near duplicates or unknown pretraining overlap.",
             "",
             "## Artifacts",
             "",

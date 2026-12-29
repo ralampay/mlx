@@ -1,5 +1,4 @@
 """CUDA/provider boundary for repeated scratch architecture experiments."""
-from dataclasses import replace
 import gc
 import random
 import time
@@ -11,7 +10,7 @@ from pathlib import Path
 
 from mlx.core.artifacts import write_json_atomic, write_csv, sha256_file
 from mlx.core.exceptions import MLXUserError
-from mlx.modes.object_detection.comparison_experiment import RunCSPDraxComparison
+from mlx.modes.object_detection.requests import TrainObjectDetectionRequest
 from mlx.modes.object_detection.evaluation import normalize_detection_metrics
 from mlx.modes.object_detection.requests import BenchmarkObjectDetectionRequest
 
@@ -93,15 +92,18 @@ class LibreYOLOComparisonBackend:
     def run(self, request, model, seed, directory, *, pilot=False):
         import numpy as np
         import torch
-        from libreyolo import LibreYOLO
+        from .model_factory import load_detector_checkpoint
         directory = Path(directory)
         self.verify_device()
-        command = RunCSPDraxComparison(request)
-        training = command._training_request(model, seed, None, directory, False)
-        training = replace(training, epochs=3 if pilot else request.epochs, nbs=8,
-                           no_aug_epochs=0 if pilot else request.no_aug_epochs,
-                           plots=False, workers=0, patience=0, random_seed=seed + 10000,
-                           max_labels=600)
+        training = TrainObjectDetectionRequest(
+            provider="libreyolo", model=model, pretrained=False,
+            dataset_path=str(request.dataset), output_path=str(directory / "training"),
+            run_name="formal", device="cuda", height=request.image_size, width=request.image_size,
+            epochs=3 if pilot else request.epochs, batch_size=request.batch_size,
+            optimizer="sgd", nbs=8, warmup_epochs=5.0, lr0=request.learning_rate,
+            no_aug_epochs=0 if pilot else request.no_aug_epochs, eval_interval=1,
+            amp=True, plots=False, workers=0, patience=0, random_seed=seed + 10000, max_labels=600,
+        )
         random.seed(seed)
         np.random.seed(seed)
         torch.manual_seed(seed)
@@ -109,7 +111,9 @@ class LibreYOLOComparisonBackend:
         write_json_atomic(directory / 'config.json', training)
         # Model construction consumes its own seed; the provider resets the data RNG
         # at train() entry, after construction and class-count rebuilding.
-        from mlx.modes.object_detection.commands import TrainObjectDetectionModel
+        from mlx.modes.object_detection.commands import (
+            BenchmarkObjectDetectionModel, TrainObjectDetectionModel, training_checkpoint_path,
+        )
         torch.cuda.empty_cache()
         torch.cuda.reset_peak_memory_stats()
         torch.cuda.synchronize()
@@ -126,9 +130,9 @@ class LibreYOLOComparisonBackend:
         write_csv(directory/'training.csv', result['epoch_metrics'])
         memory = dict(peak_cuda_memory_mb=torch.cuda.max_memory_allocated()/1024**2,
                       peak_cuda_reserved_mb=torch.cuda.max_memory_reserved()/1024**2)
-        checkpoint = command._checkpoint_path(result)
+        checkpoint = training_checkpoint_path(result)
         # Reload through the public factory: this also verifies family reconstruction.
-        loaded = LibreYOLO(str(checkpoint), device='cuda', task='detect')
+        loaded = load_detector_checkpoint(checkpoint, device='cuda')
         raw = loaded.model.cuda().float().eval()
         parameters = sum(p.numel() for p in raw.parameters())
         inputs = torch.zeros(1, 3, request.image_size, request.image_size, device='cuda')
@@ -154,7 +158,7 @@ class LibreYOLOComparisonBackend:
             width=request.image_size, batch_size=request.batch_size, workers=0,
             confidence=.001, iou=.6, max_detections=100, plots=False, save_predictions=True)
         started = time.perf_counter()
-        evaluation_result = command._benchmark(evaluation)
+        evaluation_result = BenchmarkObjectDetectionModel(evaluation).execute()
         torch.cuda.synchronize()
         native = normalize_detection_metrics(getattr(evaluation_result, 'metrics', evaluation_result))
         scored = self._score_predictions(request.dataset, evaluation.split, directory/'evaluation')

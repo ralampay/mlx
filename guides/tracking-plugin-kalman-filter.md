@@ -54,25 +54,152 @@ camera or an output file.
 
 ### Motion prediction and correction
 
-A **Kalman filter** estimates an object's box from motion and noisy detections.
-Its **state** is `[cx, cy, width, height, vx, vy, vwidth, vheight]`: box center and
-size followed by their changes per frame (**velocities**). **Constant velocity**
-means the next prediction adds one frame of velocity to the current geometry.
+A Kalman filter repeats two steps: **predict** where the object should be in the
+next frame, then **correct** that prediction if a matching detection arrives.
+It keeps both an estimated box and a measure of how uncertain that estimate is.
 
-For example, a box centered at `(20, 30)` with size `(10, 8)` and horizontal
-velocity `2` predicts center `(22, 30)` next frame, or `xyxy = (17, 26, 27, 34)`.
-If the detector instead reports center `(23, 30)`, the horizontal **residual**
-(observation minus prediction) is `1`. **Correction** moves the estimate toward
-that observation; it does not automatically replace the estimate with it.
+#### Terms and definitions
 
-**Covariance** (`P`) represents uncertainty in the state. **Process noise** (`Q`)
-allows for imperfect motion, and **measurement noise** (`R`) represents uncertain
-detections. Prediction uses `x = F x` and `P = F P Fᵀ + Q`: `x` is the state,
-`F` advances motion, and `Fᵀ` is its transpose. `H` selects the observable box
-coordinates from the state. The **Kalman gain** weights the residual according to
-these uncertainties. The **Joseph covariance update** is a numerically stable
-way of updating uncertainty after correction. This example fixes `Q` and `R`;
-detector confidence does not change them.
+- **Kalman filter:** an estimator that combines a motion prediction with a noisy
+  observation, weighting each according to its uncertainty.
+- **State (`x`):** the eight numbers the filter remembers:
+  `[cx, cy, width, height, vx, vy, vwidth, vheight]`.
+- **Center and size:** `cx` and `cy` locate the box center; `width` and `height`
+  describe its size, all in pixels. To convert to `xyxy`, subtract half the size
+  for the left/top edges and add half the size for the right/bottom edges.
+- **Velocity:** change per frame. `vx` and `vy` move the center; `vwidth` and
+  `vheight` change the size. They are measured in pixels per frame.
+- **Constant-velocity model:** assume those velocities stay the same during a
+  prediction. With one frame between updates (`dt = 1`), add each velocity to
+  its corresponding position or size. Later corrections can change velocities.
+- **Measurement (`z`):** the detector's observed `[cx, cy, width, height]`.
+  The detector does not directly measure velocity.
+- **Prediction:** advance the state and its uncertainty before seeing the next
+  observation: `x_pred = F @ x`, `P_pred = F @ P @ F.T + Q`.
+- **Transition matrix (`F`):** the 8-by-8 matrix that performs that motion step.
+- **Measurement matrix (`H`):** the 4-by-8 matrix that selects center and size
+  from the state, allowing a prediction to be compared with a measurement.
+- **Residual:** measurement minus predicted measurement,
+  `residual = z - H @ x_pred`. A positive horizontal residual means the detector
+  placed the center farther right than the prediction.
+- **Covariance (`P`):** an 8-by-8 matrix describing state uncertainty. Diagonal
+  entries are variances (larger means less certain); off-diagonal entries describe
+  how errors in different state values vary together. It is not detector confidence.
+- **Process noise (`Q`):** covariance added during prediction to allow for errors
+  in the constant-velocity assumption, such as an object accelerating.
+- **Measurement noise (`R`):** covariance describing detection errors. Larger
+  measurement variance generally gives that measurement less influence.
+- **Residual covariance (`S`):** uncertainty in the residual,
+  `S = H @ P_pred @ H.T + R`. The implementation calls this `innovation`.
+- **Kalman gain (`K`):** the 8-by-4 matrix that determines how much the residual
+  changes each state value. It depends on predicted and measurement uncertainty.
+- **Correction:** apply a matched measurement:
+  `x_corrected = x_pred + K @ residual`, then update covariance. This can adjust
+  velocity as well as geometry because their errors become correlated.
+- **Transpose (`.T`, or superscript `ᵀ`):** swap a matrix's rows and columns.
+  Python's `@` operator means matrix multiplication, not elementwise multiplication.
+- **Joseph covariance update:** a numerically stable form of the correction's
+  uncertainty update: with `A = I - K @ H`,
+  `P_corrected = A @ P_pred @ A.T + K @ R @ K.T`.
+  `I` is the identity matrix, which leaves a vector unchanged when multiplying it.
+
+This guide fixes `Q` and `R`; detector confidence does not change them.
+
+#### Python class used by the examples
+
+All three examples use the complete **`BoxFilter` class** defined in
+[Step 3, File 7: `components/kalman.py`](#file-srccustom_trackingcomponentskalmanpy).
+Its `predict()` method advances one frame, `update(box)` corrects with an `xyxy`
+measurement, and `box()` returns the current `xyxy` estimate. The attributes
+`x`, `p`, `f`, `h`, `q`, and `r` correspond to the symbols above.
+
+To run these snippets, first create and install the external project using
+Steps 1–4 below, then run each block in Python in that environment. Each block
+starts with a fresh filter and includes its imports. Only NumPy and that
+`BoxFilter` implementation are needed for these calculations; no detector, GPU,
+or MLX tracking session is needed. We set `vx` explicitly to demonstrate known
+motion; a newly created `BoxFilter` otherwise starts with zero velocities and
+learns them through corrections.
+
+#### Example 1: Predict the next box
+
+Start with center `(20, 30)`, size `(10, 8)`, and horizontal velocity `2`.
+The initial `xyxy` box is `(15, 26, 25, 34)`. After one frame, the center is
+`(22, 30)`, and the predicted box is `(17, 26, 27, 34)`.
+
+```python
+from custom_tracking.components.kalman import BoxFilter
+
+motion = BoxFilter((15, 26, 25, 34))
+motion.x[4] = 2.0  # vx; all other velocities remain zero.
+
+predicted_box = motion.predict()
+print(predicted_box)                 # (17.0, 26.0, 27.0, 34.0)
+print(motion.x[:4].tolist())         # [22.0, 30.0, 10.0, 8.0]
+```
+
+Inside `predict()`, `F` adds velocity to geometry and `Q` adds motion uncertainty.
+A prediction is an estimate, not evidence that the detector saw the object.
+
+#### Example 2: Correct with a matched detection
+
+Now suppose the detector reports center `(23, 30)` with the same size, giving
+`xyxy = (18, 26, 28, 34)`. The predicted horizontal center was `22`, so the
+horizontal residual is `23 - 22 = 1` pixel. Assume association has already decided
+that this detection belongs to this track.
+
+```python
+from custom_tracking.components.kalman import BoxFilter
+
+motion = BoxFilter((15, 26, 25, 34))
+motion.x[4] = 2.0
+motion.predict()
+
+observed_box = (18, 26, 28, 34)
+residual = motion.measurement(observed_box) - motion.h @ motion.x
+print(residual.tolist())            # [1.0, 0.0, 0.0, 0.0]
+
+predicted_variance = motion.p[0, 0]
+corrected_box = motion.update(observed_box)
+print(round(float(motion.x[0]), 3))  # 22.999: corrected cx
+print(round(float(motion.x[4]), 3))  # 2.988: corrected vx
+print(tuple(round(v, 3) for v in corrected_box))
+# (17.999, 26.0, 27.999, 34.0)
+print(float(predicted_variance), round(float(motion.p[0, 0]), 3))
+# 1011.0 0.999: horizontal position uncertainty before and after correction
+```
+
+Why does the center move almost all the way to `23`? This class starts with
+large velocity uncertainty (`1000`), so after prediction its horizontal position
+variance is `1011`, while measurement variance is only `1`. The horizontal gain
+is `1011 / (1011 + 1)`, approximately `0.999`. The correction therefore adds
+about `0.999` of the one-pixel residual. These numbers follow from this class's
+initial settings; a filter more certain about its prediction would move less.
+The velocity also increases because the observation suggests faster rightward
+motion. `update()` applies the Joseph covariance update after correcting the state.
+
+#### Example 3: Continue when there is no matched detection
+
+Starting again from the original box, suppose two frames pass without a match.
+The centers advance to `(22, 30)` and then `(24, 30)`. Call `predict()` once per
+frame and skip `update()`; a predicted box must not be fed back as an observation.
+
+```python
+from custom_tracking.components.kalman import BoxFilter
+
+motion = BoxFilter((15, 26, 25, 34))
+motion.x[4] = 2.0
+
+for frame_index in (1, 2):
+    predicted_box = motion.predict()
+    print(frame_index, predicted_box, round(float(motion.p[0, 0]), 2))
+# 1 (17.0, 26.0, 27.0, 34.0) 1011.0
+# 2 (19.0, 26.0, 29.0, 34.0) 4012.01
+```
+
+Here uncertainty grows because there is no new observation to correct the motion.
+`BoxFilter` only handles motion; the surrounding tracker counts misses and decides
+when a track expires, as explained in [Track lifecycle](#track-lifecycle).
 
 ```mermaid
 flowchart LR

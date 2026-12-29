@@ -11,47 +11,11 @@ from mlx.core.exceptions import MLXUserError
 @dataclass(frozen=True)
 class LibreYOLOModelSpec:
     size: str
-    drax_stages: tuple[str, ...] = ()
-    constructor_name: str = "LibreYOLO9"
-    architecture_variant: Optional[str] = None
-
-    @property
-    def uses_drax(self) -> bool:
-        return bool(self.drax_stages)
+    constructor_name: str = "LibreYOLOX"
 
 
 MODEL_SPECS = MappingProxyType({
-    "yolo9-t": LibreYOLOModelSpec(size="t"),
-    "yolo9-s": LibreYOLOModelSpec(size="s"),
-    "yolo9-m": LibreYOLOModelSpec(size="m"),
-    "yolo9-c": LibreYOLOModelSpec(size="c"),
-    "yolo9-s-drax-b5": LibreYOLOModelSpec(size="s", drax_stages=("b5",)),
-    **{
-        f"{family}-{size}": LibreYOLOModelSpec(size=size, constructor_name=constructor)
-        for family, constructor, sizes in (
-            ("yolox", "LibreYOLOX", "ntsmlx"),
-            ("yolo9-drax-mobilenet-v3-large", "LibreYOLO9DraxMobileNetV3Large", "tsmc"),
-            ("yolox-drax-mobilenet-v3-large", "LibreYOLOXDraxMobileNetV3Large", "ntsmlx"),
-        )
-        for size in sizes
-    },
-    **{
-        f"yolox-drax-mobilenet-v3-large-l-{variant}": LibreYOLOModelSpec(
-            size="l", constructor_name="LibreYOLOXDraxMobileNetV3Large", architecture_variant=variant
-        )
-        for variant in ("refine-p3p4", "spp-p5", "balanced-drax")
-    },
-    "yolox-drax-mobilenet-v3-large-m-pyramid-drax": LibreYOLOModelSpec(
-        size="m",
-        constructor_name="LibreYOLOXDraxMobileNetV3Large",
-        architecture_variant="pyramid-drax",
-    ),
-    "yolox-drax-csp-m": LibreYOLOModelSpec(
-        size="m", constructor_name="LibreYOLOXDraxCSPM",
-    ),
-    "yolox-drax-csp-fusion-m": LibreYOLOModelSpec(
-        size="m", constructor_name="LibreYOLOXDraxCSPFusionM",
-    ),
+    f"yolox-{size}": LibreYOLOModelSpec(size=size) for size in "ntsmlx"
 })
 CANONICAL_MODEL_NAMES = tuple(MODEL_SPECS)
 DATASET_ALIASES = {
@@ -95,28 +59,6 @@ def resolve_model_spec(model_name: Optional[str]) -> LibreYOLOModelSpec:
 
 def resolve_model_size(model_name: Optional[str]) -> str:
     return resolve_model_spec(model_name).size
-
-
-def build_drax_config(model_spec: LibreYOLOModelSpec) -> Any:
-    if not model_spec.uses_drax:
-        return None
-
-    try:
-        from libreyolo.models.yolo9 import DraxConfig
-    except ImportError as exc:
-        raise MLXUserError(
-            "The installed LibreYOLO fork does not expose the required DraxConfig API. "
-            "Run './update.sh' from the MLX repository and try again."
-        ) from exc
-
-    return DraxConfig(
-        enabled=True,
-        stages=model_spec.drax_stages,
-        use_attention=True,
-        efficient=True,
-        fusion_mode="average",
-        drop_path=0.0,
-    )
 
 
 def resolve_model_path(model_path: Optional[str], *, required: bool) -> Optional[Path]:

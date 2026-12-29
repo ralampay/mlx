@@ -58,6 +58,17 @@ training:
     )
 
 
+def test_retired_libreyolo_model_rejected_before_submission_but_status_remains_available(tmp_path):
+    path = tmp_path / "aws.yaml"
+    _write_config(path)
+    path.write_text(path.read_text().replace("model: yolo26", "provider: libreyolo\n  model: yolo9-s"))
+    with pytest.raises(MLXUserError, match="Unsupported.*yolo9-s"):
+        load_aws_training_config(str(path), {"action": "train"})
+    for action in ("status", "stop"):
+        config = load_aws_training_config(str(path), {"action": action})
+        assert config.training.model == "yolo9-s"
+
+
 def test_aws_config_defaults_to_spot_and_accepts_bucket_root(tmp_path: Path) -> None:
     path = tmp_path / "aws.yaml"
     _write_config(path)
@@ -113,7 +124,7 @@ def test_local_detection_fine_tune_routes_explicit_checkpoint(monkeypatch) -> No
             "platform": "local",
             "action": "fine-tune",
             "provider": "libreyolo",
-            "model": "yolo9-s-drax-b5",
+            "model": "yolox-s",
             "model_path": "./tmp/initial.pt",
         }
     )
@@ -240,7 +251,7 @@ def test_aws_fine_tune_config_requires_exact_pt_model_uri(tmp_path: Path) -> Non
     path.write_text(
         original.replace(
             "aws:\n",
-            "aws:\n  model_s3_uri: s3://models/yolo9-s-drax-b5-best.pt\n",
+            "aws:\n  model_s3_uri: s3://models/yolox-s-best.pt\n",
         ),
         encoding="utf-8",
     )
@@ -249,7 +260,7 @@ def test_aws_fine_tune_config_requires_exact_pt_model_uri(tmp_path: Path) -> Non
         {"action": "fine-tune", "_explicit_options": set()},
     )
 
-    assert config.model_s3_uri == "s3://models/yolo9-s-drax-b5-best.pt"
+    assert config.model_s3_uri == "s3://models/yolox-s-best.pt"
 
     with pytest.raises(MLXUserError, match="model-path is local-only"):
         load_aws_training_config(
@@ -563,7 +574,7 @@ def _best_model_service(*, descriptions, objects, profile=None):
         instance_type="ml.g4dn.xlarge",
         training=TrainObjectDetectionRequest(
             provider="libreyolo",
-            model="yolo9-s-drax-b5",
+            model="yolox-s",
         ),
         region="ap-southeast-1",
         profile=profile,
@@ -582,7 +593,7 @@ def _best_model_service(*, descriptions, objects, profile=None):
 def _run_artifact_objects(
     run_id,
     *,
-    model="yolo9-s-drax-b5",
+    model="yolox-s",
     dataset_s3_uri="s3://datasets/data.zip",
     include_best=True,
 ):
@@ -624,7 +635,7 @@ def test_best_model_locator_returns_newest_completed_downloadable_match() -> Non
     selected_spec, selected_objects = _run_artifact_objects(selected_id)
     unrelated_spec, unrelated_objects = _run_artifact_objects(
         unrelated_id,
-        model="yolo9-t",
+        model="yolox-t",
     )
     unrelated_dataset_spec, unrelated_dataset_objects = _run_artifact_objects(
         unrelated_dataset_id,
@@ -743,7 +754,7 @@ def test_best_model_action_does_not_require_job_name(monkeypatch) -> None:
         job_name="job",
         run_id="5" * 32,
         provider="libreyolo",
-        model="yolo9-s-drax-b5",
+        model="yolox-s",
         completed_epoch=100,
         best_model_s3_uri="s3://checkpoints/run/recovery/best.pt",
         size_bytes=123,
@@ -781,7 +792,7 @@ def test_best_model_location_renders_machine_readable_json(capsys) -> None:
         job_name="job",
         run_id="6" * 32,
         provider="libreyolo",
-        model="yolo9-s-drax-b5",
+        model="yolox-s",
         completed_epoch=100,
         best_model_s3_uri="s3://checkpoints/run/recovery/best.pt",
         size_bytes=123,
@@ -877,13 +888,7 @@ def test_entrypoint_rejects_zip_traversal(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("provider,model", [("ultralytics", "yolo26")] + [
-    ("libreyolo", f"{family}-{size}")
-    for family, sizes in (
-        ("yolox", "ntsmlx"),
-        ("yolo9-drax-mobilenet-v3-large", "tsmc"),
-        ("yolox-drax-mobilenet-v3-large", "ntsmlx"),
-    )
-    for size in sizes
+    ("libreyolo", f"yolox-{size}") for size in "ntsmlx"
 ])
 def test_submit_payload_uses_spot_and_shared_run_prefix(provider, model) -> None:
     class FakeS3:
@@ -1006,14 +1011,14 @@ def test_fine_tune_submit_adds_model_channel_and_manifest_identity() -> None:
             self.request = kwargs
             return {"TrainingJobArn": "arn:aws:sagemaker:us-east-1:123:training-job/job"}
 
-    model_uri = "s3://models/yolo9-s-drax-b5-best.pt"
+    model_uri = "s3://models/yolox-s-best.pt"
     config = AwsTrainingConfig(
         dataset_s3_uri="s3://datasets/data.zip",
         checkpoint_s3_uri="s3://shared/checkpoints",
         instance_type="ml.g4dn.xlarge",
         training=TrainObjectDetectionRequest(
             provider="libreyolo",
-            model="yolo9-s-drax-b5",
+            model="yolox-s",
             device="auto",
         ),
         model_s3_uri=model_uri,
@@ -1086,7 +1091,7 @@ def test_sagemaker_fine_tune_uses_initial_model_only_before_recovery(
                 "mlx_training": json.dumps(
                     {
                         "provider": "libreyolo",
-                        "model": "yolo9-s-drax-b5",
+                        "model": "yolox-s",
                         "epochs": 2,
                     }
                 ),
@@ -1179,7 +1184,7 @@ def test_sagemaker_fine_tune_uses_initial_model_only_before_recovery(
 def test_resume_preserves_original_training_payload_for_immutable_image() -> None:
     original_payload = TrainObjectDetectionRequest(
         provider="libreyolo",
-        model="yolo9-s-drax-b5",
+        model="yolox-s",
         epochs=100,
     ).to_config()
     for key in (
@@ -1197,7 +1202,7 @@ def test_resume_preserves_original_training_payload_for_immutable_image() -> Non
         instance_type="ml.g4dn.xlarge",
         training=TrainObjectDetectionRequest(
             provider="libreyolo",
-            model="yolo9-s-drax-b5",
+            model="yolox-s",
             epochs=120,
         ),
     )
@@ -1248,7 +1253,7 @@ def test_fine_tune_resume_rejects_a_different_initial_model_uri() -> None:
         instance_type="ml.g4dn.xlarge",
         training=TrainObjectDetectionRequest(
             provider="libreyolo",
-            model="yolo9-s-drax-b5",
+            model="yolox-s",
             epochs=120,
         ),
         model_s3_uri="s3://models/replacement.pt",
@@ -1322,12 +1327,12 @@ def test_generated_execution_role_scopes_fine_tune_model_access() -> None:
         def put_role_policy(self, **kwargs):
             self.policy = json.loads(kwargs["PolicyDocument"])
 
-    model_uri = "s3://models/path/yolo9-best.pt"
+    model_uri = "s3://models/path/yolox-best.pt"
     config = AwsTrainingConfig(
         dataset_s3_uri="s3://datasets/data.zip",
         checkpoint_s3_uri="s3://shared/checkpoints",
         instance_type="ml.g4dn.xlarge",
-        training=TrainObjectDetectionRequest(model="yolo9-s-drax-b5"),
+        training=TrainObjectDetectionRequest(model="yolox-s"),
         model_s3_uri=model_uri,
     )
     service = object.__new__(SageMakerTrainingService)
@@ -1340,10 +1345,10 @@ def test_generated_execution_role_scopes_fine_tune_model_access() -> None:
 
     statements = {item["Sid"]: item for item in service.iam.policy["Statement"]}
     assert statements["ReadFineTuneModel"]["Resource"] == [
-        "arn:aws:s3:::models/path/yolo9-best.pt"
+        "arn:aws:s3:::models/path/yolox-best.pt"
     ]
     assert statements["ListFineTuneModel"]["Condition"] == {
-        "StringLike": {"s3:prefix": ["path/yolo9-best.pt"]}
+        "StringLike": {"s3:prefix": ["path/yolox-best.pt"]}
     }
     assert "arn:aws:s3:::models" in statements["InspectTrainingBuckets"]["Resource"]
 

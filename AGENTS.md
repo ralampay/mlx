@@ -6,9 +6,9 @@
   injection, serialization, and experiment workflows. New adapters belong in
   `mlx.modes.object_detection.feature_adapters`; detector-specific placement and
   reconstruction belong in the corresponding provider integration boundary.
-- Do not add research adapter implementations to LibreYOLO. Its existing
-  `libreyolo.adapters` package is frozen legacy compatibility support; preserve
-  old imports and checkpoint behavior without making LibreYOLO depend on MLX.
+- Do not add research adapter implementations to LibreYOLO or make LibreYOLO
+  depend on MLX. Keep MLX adapter loading and checkpoint tests independent
+  of the retired provider adapter package.
 - Preserve upstream license notices when moving project-owned implementations.
 - Ordinary detector models and generic provider training facilities remain
   provider-owned. This rule does not move unrelated model-family components.

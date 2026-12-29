@@ -1,6 +1,6 @@
 # Local scratch architecture comparison
 
-From the checkout, use `PYTHONPATH=. env/bin/python scripts/experiments/architecture_suite.py ACTION --config recipe.json` with actions
+From the checkout, use `python -m scripts.experiments.architecture_suite ACTION --config recipe.json` with actions
 `prepare`, `pilot`, `run`, `status`, and `analyze`. Orchestration and provider boundaries
 are documented in [ARCHITECTURE.md](../../ARCHITECTURE.md).
 
@@ -10,8 +10,8 @@ The explicit JSON recipe supplies `output`, ordered `datasets` (name to audited 
 Prepare each dataset using `PrepareComparisonDataset(source, output).execute()` first.
 Do not point new output directories at an existing experiment.
 
-Training is scratch-only, CUDA-only, SGD lr=.001, effective batch eight, AMP, warmup five
-epochs, final no-augmentation interval fifteen epochs, without early stopping or clipping.
+Training is scratch-only, CUDA-only, SGD (`learning_rate` defaults to 0.001), effective batch eight, AMP, warmup five
+epochs, final no-augmentation interval (`no_aug_epochs` defaults to 15), without early stopping or clipping.
 All architectures inherit the provider's YOLOX augmentation and optimizer defaults;
 native training arguments and source snapshots record the resolved recipe. Pilots use
 label capacity 600 (also used by main runs) to retain dense composite-augmentation targets.

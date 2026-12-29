@@ -4,11 +4,9 @@ from collections.abc import Sequence
 
 import numpy as np
 
-from mlx.modes.object_detection.tracking.algorithms.motion import (
-    MotionTrack,
-    associate_detections,
-    validate_common_settings,
-)
+from .association import AssociationStrategy, resolve_association
+from .lifecycle import TrackLifecycle
+from .motion import BoundingBoxKalmanFilter, MotionFactory, validate_common_settings
 from mlx.modes.object_detection.tracking.models import (
     TrackingDetection,
     TrackingFrameResult,
@@ -27,6 +25,8 @@ class ByteTrackAlgorithm:
         iou_threshold: float = 0.3,
         max_age: int = 30,
         min_hits: int = 1,
+        association: str | AssociationStrategy = "iou",
+        motion_factory: MotionFactory = BoundingBoxKalmanFilter,
     ) -> None:
         validate_common_settings(
             iou_threshold=iou_threshold,
@@ -52,8 +52,8 @@ class ByteTrackAlgorithm:
         self.iou_threshold = float(iou_threshold)
         self.max_age = int(max_age)
         self.min_hits = int(min_hits)
-        self._tracks: list[MotionTrack] = []
-        self._next_track_id = 1
+        self._associate = resolve_association(association)
+        self._lifecycle = TrackLifecycle(motion_factory)
 
     def update(
         self,
@@ -65,8 +65,7 @@ class ByteTrackAlgorithm:
         del frame
         if frame_index < 0:
             raise ValueError("Tracking frame index must be zero or greater.")
-        for track in self._tracks:
-            track.predict()
+        self._lifecycle.predict()
 
         high_detections = tuple(
             detection
@@ -79,8 +78,8 @@ class ByteTrackAlgorithm:
             if self.low_threshold <= detection.confidence < self.high_threshold
         )
         high_matches, unmatched_track_indices, unmatched_high_indices = (
-            associate_detections(
-                self._tracks,
+            self._associate(
+                self._lifecycle.tracks,
                 high_detections,
                 iou_threshold=self.iou_threshold,
             )
@@ -92,8 +91,8 @@ class ByteTrackAlgorithm:
                 frame_index=frame_index,
             )
 
-        remaining_tracks = [self._tracks[index] for index in unmatched_track_indices]
-        low_matches, _, _ = associate_detections(
+        remaining_tracks = [self._lifecycle.tracks[index] for index in unmatched_track_indices]
+        low_matches, _, _ = self._associate(
             remaining_tracks,
             low_detections,
             iou_threshold=self.iou_threshold,
@@ -109,19 +108,12 @@ class ByteTrackAlgorithm:
         for detection_index in unmatched_high_indices:
             detection = high_detections[detection_index]
             if detection.confidence >= self.new_track_threshold:
-                self._create_track(detection, frame_index=frame_index)
+                self._lifecycle.create(detection, frame_index=frame_index, min_hits=self.min_hits)
 
-        self._tracks = [
-            track for track in self._tracks if track.missing_frames <= self.max_age
-        ]
-        return TrackingFrameResult(
-            frame_index=frame_index,
-            tracks=tuple(track.snapshot() for track in self._tracks),
-        )
+        return self._lifecycle.finish(frame_index, max_age=self.max_age)
 
     def reset(self) -> None:
-        self._tracks.clear()
-        self._next_track_id = 1
+        self._lifecycle.reset()
 
     def _update_track(
         self,
@@ -130,24 +122,8 @@ class ByteTrackAlgorithm:
         *,
         frame_index: int,
     ) -> None:
-        self._tracks[track_index].update(
+        self._lifecycle.tracks[track_index].update(
             detection,
             frame_index=frame_index,
             min_hits=self.min_hits,
         )
-
-    def _create_track(
-        self,
-        detection: TrackingDetection,
-        *,
-        frame_index: int,
-    ) -> None:
-        self._tracks.append(
-            MotionTrack.create(
-                track_id=self._next_track_id,
-                detection=detection,
-                frame_index=frame_index,
-                min_hits=self.min_hits,
-            )
-        )
-        self._next_track_id += 1

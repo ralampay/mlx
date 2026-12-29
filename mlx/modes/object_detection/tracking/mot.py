@@ -4,6 +4,8 @@ import math
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import artifacts
+
 from mlx.core.exceptions import MLXUserError
 from mlx.modes.object_detection.tracking.models import (
     TrackStatus,
@@ -90,7 +92,7 @@ class MOTResultWriter:
     def __init__(self, *, output_dir: Path, overwrite: bool = False) -> None:
         self.output_dir = output_dir
         self.output_path = output_dir / "tracks.txt"
-        self._temporary_path = output_dir / ".tracks.txt.tmp"
+        self._temporary_path = artifacts.temporary_path(self.output_path)
         self.overwrite = overwrite
         self._stream = None
         self.rows_written = 0

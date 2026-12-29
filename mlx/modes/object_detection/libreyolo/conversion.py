@@ -7,8 +7,8 @@ from typing import Any
 from mlx.core.commands import NullWorkflowReporter, WorkflowReporter, emit
 from mlx.core.exceptions import MLXUserError
 from mlx.modes.object_detection.artifacts import resolve_onnx_output_target
+from mlx.modes.object_detection.libreyolo.model_factory import load_detector_checkpoint
 from mlx.modes.object_detection.libreyolo.utils import (
-    dependency_error,
     resolve_imgsz,
     resolve_model_path,
 )
@@ -30,11 +30,6 @@ class ConvertLibreYOLOObjectDetectionModel:
         self.reporter = reporter or NullWorkflowReporter()
 
     def execute(self) -> Path:
-        try:
-            from libreyolo import LibreYOLO
-        except ImportError as exc:
-            raise dependency_error("exporting an object-detection model") from exc
-
         resolved_weights = resolve_model_path(self.config.get("model_path"), required=True)
         if resolved_weights.suffix.lower() != ".pt":
             raise MLXUserError(
@@ -63,7 +58,7 @@ class ConvertLibreYOLOObjectDetectionModel:
 
         try:
             emit(self.reporter, "info", f"Loading LibreYOLO checkpoint: {resolved_weights}")
-            model = LibreYOLO(str(resolved_weights), device=device, task="detect")
+            model = load_detector_checkpoint(resolved_weights, device=device)
             emit(self.reporter, "info", "Exporting LibreYOLO checkpoint to ONNX...")
             exported_path = Path(
                 model.export(format="onnx", imgsz=image_size, device=device)

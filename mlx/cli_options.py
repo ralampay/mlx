@@ -89,7 +89,8 @@ OPTIONS = (
     CliOption(('--adapter',), {
         'default': None,
         'help': (
-            'YOLOX adapter checkpoint for LibreYOLO inference, or autoencoder checkpoint for text '
+            'Adapter method for adapter-verify or adapter-experiment, YOLOX adapter checkpoint '
+            'for LibreYOLO inference, or autoencoder checkpoint for text '
             'embedding.'
         ),
     }),

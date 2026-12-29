@@ -129,22 +129,6 @@ def test_scalar_loss_contract_rejects_invalid_training_outputs(loss):
         validate_scalar_loss(loss, training=True)
 
 
-def test_libreyolo_rejects_unproven_adapter_kwargs():
-    from mlx.modes.object_detection.libreyolo.model_factory import validate_incremental_adapter_support
-    with pytest.raises(MLXUserError, match="does not expose"):
-        validate_incremental_adapter_support(SimpleNamespace(train=lambda **kwargs: None))
-
-
-def test_libreyolo_accepts_adapter_options_in_trainer_config():
-    from dataclasses import make_dataclass
-    from mlx.modes.object_detection.libreyolo.model_factory import validate_incremental_adapter_support
-    config = make_dataclass("Config", [("incremental_adapter", bool),
-                                     ("incremental_adapter_train_only", bool),
-                                     ("incremental_adapter_type", str)])
-    trainer = SimpleNamespace(_config_class=lambda: config)
-    validate_incremental_adapter_support(SimpleNamespace(train=lambda **kw: None, _trainer_class=lambda: trainer))
-
-
 def test_chroma_reload_rejects_wrong_similarity(tmp_path):
     from mlx.modes.text_embedding.vector_store.chroma import ChromaVectorStore
     collection = SimpleNamespace(metadata={"hnsw:space": "l2"})

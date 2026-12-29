@@ -52,8 +52,8 @@ MODE_DESCRIPTORS: tuple[ModeDescriptor, ...] = (
     ),
     ModeDescriptor(
         name="object_detection",
-        option_validator="mlx.modes.object_detection.distillation:validate_distillation_options",
-        validation_options=("distiller", "distill_loss", "distill_weight", "distill_temperature", "distill_mask_ratio"),
+        option_validator="mlx.modes.object_detection.cli_options:validate_detection_options",
+        validation_options=("distiller", "distill_loss", "distill_weight", "distill_temperature", "distill_mask_ratio", "frame_skip"),
         options="mlx.modes.object_detection.cli_options:OPTIONS",
         aliases=("object-detection",),
         runner="mlx.modes.object_detection.runner:run_object_detection",
@@ -67,7 +67,7 @@ MODE_DESCRIPTORS: tuple[ModeDescriptor, ...] = (
         aliases=("tracking",),
         runner="mlx.modes.object_detection.tracking.runner:run_tracking",
         default_action="run",
-        actions=("run", "benchmark", "build-dataset", "evaluate", "export-mot", "ls-trackers"),
+        actions=("run", "benchmark", "build-dataset", "evaluate", "export-mot", "export-replay", "ls-trackers"),
         purpose="Provider-neutral video tracking and MOT benchmarking",
     ),
     ModeDescriptor(
@@ -119,7 +119,7 @@ MODE_DESCRIPTORS: tuple[ModeDescriptor, ...] = (
         aliases=("text-embedding", "nlp"),
         runner="mlx.modes.text_embedding.runner:run_text_embedding",
         default_action="embed",
-        actions=("embed", "benchmark", "ls-metrics", "ls-vector-stores", "ls-embedding-backends", "prepare-datasets", "benchmark-autoencoders", "select-autoencoder-settings"),
+        actions=("embed", "benchmark", "ls-metrics", "ls-vector-stores", "ls-embedding-backends", "prepare-datasets", "benchmark-autoencoders"),
         purpose="GGUF text embedding and retrieval benchmarking workflows",
     ),
 )

@@ -33,7 +33,7 @@ class LoadAdapterDetector:
         self.payload = payload
 
     def execute(self):
-        from libreyolo.models.yolox.nn import LibreYOLOXModel
+        from .adapter_families import YOLOX
 
         device = require_experiment_device(self.device)
         try:
@@ -51,7 +51,7 @@ class LoadAdapterDetector:
                 raise ValueError("names must be a nonempty list of class labels")
             if not isinstance(config.get("train_head", False), bool):
                 raise ValueError("train_head must be a boolean")
-            model = LibreYOLOXModel(config=payload["size"], nb_classes=len(names))
+            model = YOLOX.build_model(payload["size"], len(names))
             from .adapter_loading import resolve_adapter_targets
             targets = resolve_adapter_targets(model, config, config["method"], registry=self.registry)
             reduction = config.get("adapter_reduction")

@@ -10,11 +10,8 @@ from mlx.modes.object_detection.artifacts import (
     find_existing_checkpoint,
     find_latest_checkpoint,
 )
-from mlx.modes.object_detection.libreyolo.model_factory import (
-    build_scratch_model, validate_incremental_adapter_support,
-)
+from mlx.modes.object_detection.libreyolo.model_factory import build_scratch_model, load_detector_checkpoint
 from mlx.modes.object_detection.libreyolo.utils import (
-    dependency_error,
     resolve_dataset_source,
     resolve_imgsz,
     resolve_model_path,
@@ -46,33 +43,15 @@ class TrainLibreYOLOObjectDetection:
                 "--loss-clip is not supported by LibreYOLO training. "
                 "Remove the option or use --provider ultralytics."
             )
-        if self.config.get("incremental_adapter_train_only") and not self.config.get(
-            "incremental_adapter"
-        ):
+        if any(self.config.get(key) for key in (
+            "incremental_adapter", "incremental_adapter_train_only", "incremental_adapter_type"
+        )):
             raise MLXUserError(
-                "--incremental-adapter-train-only requires --incremental-adapter."
+                "Incremental adapter training is no longer supported. Remove the incremental_adapter "
+                "settings before running full-model training."
             )
-        if self.config.get("incremental_adapter_type") and not self.config.get(
-            "incremental_adapter"
-        ):
-            raise MLXUserError(
-                "--incremental-adapter-type requires --incremental-adapter."
-            )
-
-        try:
-            from libreyolo import LibreYOLO
-        except ImportError as exc:
-            raise dependency_error("training an object-detection model") from exc
 
         model_spec = resolve_model_spec(self.config.get("model"))
-        if (
-            self.config.get("incremental_adapter")
-            and model_spec.constructor_name != "LibreYOLOXDraxMobileNetV3Large"
-        ):
-            raise MLXUserError(
-                "--incremental-adapter is supported only for "
-                "yolox-drax-mobilenet-v3-large models."
-            )
         explicit_weights = resolve_model_path(self.config.get("model_path"), required=False)
         if explicit_weights is not None and explicit_weights.suffix.lower() != ".pt":
             raise MLXUserError(
@@ -97,25 +76,13 @@ class TrainLibreYOLOObjectDetection:
             emit(self.reporter, "info", f"Warm-starting LibreYOLO from checkpoint: {initialization_weights}")
 
         try:
-            if auto_resume is not None:
-                model = LibreYOLO(
-                    str(auto_resume),
-                    device=self.config.get("device", "cpu"),
-                    task="detect",
-                )
-            elif initialization_weights is not None:
-                model = LibreYOLO(
-                    str(initialization_weights),
-                    device=self.config.get("device", "cpu"),
-                    task="detect",
-                )
+            checkpoint = auto_resume or initialization_weights
+            device = self.config.get("device", "cpu")
+            if checkpoint is not None:
+                model = load_detector_checkpoint(checkpoint, device=device)
             else:
-                model = build_scratch_model(
-                    model_spec, device=self.config.get("device", "cpu")
-                )
+                model = build_scratch_model(model_spec, device=device)
 
-            if self.config.get("incremental_adapter"):
-                validate_incremental_adapter_support(model)
             train_kwargs = self._build_train_kwargs(
                 data=dataset.data,
                 project_dir=project_dir,
@@ -200,15 +167,6 @@ class TrainLibreYOLOObjectDetection:
         for name in ("workers", "eval_interval", "no_aug_epochs", "patience"):
             if self.config.get(name) is not None:
                 kwargs[name] = self.config[name]
-        if self.config.get("incremental_adapter"):
-            kwargs["incremental_adapter"] = True
-            kwargs["incremental_adapter_train_only"] = bool(
-                self.config.get("incremental_adapter_train_only", False)
-            )
-            if self.config.get("incremental_adapter_type"):
-                kwargs["incremental_adapter_type"] = str(
-                    self.config["incremental_adapter_type"]
-                )
         if allow_pretrained:
             kwargs["pretrained"] = bool(self.config.get("pretrained", False))
         if optimizer != "auto":

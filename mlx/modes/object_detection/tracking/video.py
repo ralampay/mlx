@@ -4,6 +4,7 @@ from __future__ import annotations
 import shutil
 import sys
 from pathlib import Path
+from uuid import uuid4
 
 from mlx.core.exceptions import MLXUserError
 from mlx.core.streaming import OpenCVFrameSource
@@ -13,7 +14,7 @@ class TrackingVideoWriter:
     def __init__(self, path: Path, *, fps: float, width: int, height: int, lossless: bool = False):
         import cv2
         self.path = path
-        self.temporary = path.with_name(f".{path.stem}.partial{path.suffix}")
+        self.temporary = path.with_name(f".{path.stem}.{uuid4().hex}.partial{path.suffix}")
         self.size = (width, height)
         self.count = 0
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -45,10 +46,12 @@ class TrackingVideoWriter:
         return self.path
 
     def finish_encoding(self):
-        self._writer.release()
+        if self._writer is not None:
+            self._writer.release()
+            self._writer = None
 
     def abort(self):
-        self._writer.release()
+        self.finish_encoding()
         self.temporary.unlink(missing_ok=True)
 
 
@@ -114,9 +117,11 @@ class CompileTrackingVideo:
             if decoded.read()[0]:
                 raise MLXUserError(f"Compiled video contains unexpected extra frames: {path}")
         finally:
-            source.release()
-            if decoded is not None:
-                decoded.release()
+            try:
+                source.release()
+            finally:
+                if decoded is not None:
+                    decoded.release()
 
 
 class TrackingVideoSink:

@@ -111,7 +111,7 @@ def add_comparison_artifacts(service, items):
 
 def test_comparison_submits_one_scratch_job_at_a_time():
     service = FakeService()
-    models = ("yolox-m", "yolox-drax-mobilenet-v3-large-m-pyramid-drax")
+    models = ("yolox-m", "yolox-s")
     record = SubmitDetectionComparison(service, models).execute()
 
     assert [request.model for request, _ in service.submitted] == [models[0]]
@@ -128,14 +128,14 @@ def test_comparison_submits_one_scratch_job_at_a_time():
 
 def test_comparison_test_waits_for_both_jobs_and_uses_held_out_channels():
     service = FakeService()
-    record = SubmitDetectionComparison(service, ("yolox-m", "yolox-drax-mobilenet-v3-large-m-pyramid-drax")).execute()
+    record = SubmitDetectionComparison(service, ("yolox-m", "yolox-s")).execute()
     launch = LaunchDetectionComparisonTest(service, record.experiment_id)
     with pytest.raises(MLXUserError, match="must be submitted"):
         launch.execute()
     service.job_status = "Completed"
     AdvanceDetectionComparison(service, record.experiment_id).execute()
     record = SubmitDetectionComparison(
-        service, ("yolox-m", "yolox-drax-mobilenet-v3-large-m-pyramid-drax"),
+        service, ("yolox-m", "yolox-s"),
         experiment_id=record.experiment_id,
     ).execute()
     add_comparison_artifacts(service, record.models.values())
@@ -149,11 +149,11 @@ def test_comparison_test_waits_for_both_jobs_and_uses_held_out_channels():
     settings = json.loads(request["HyperParameters"]["mlx_comparison_test"])
     assert settings["models"] == {
         "yolox-m-best": "model0", "yolox-m-last": "model1",
-        "yolox-drax-mobilenet-v3-large-m-pyramid-drax-best": "model2",
-        "yolox-drax-mobilenet-v3-large-m-pyramid-drax-last": "model3",
+        "yolox-s-best": "model2",
+        "yolox-s-last": "model3",
     }
     assert list(settings["validation_s3_uris"]) == [
-        "yolox-m-best", "yolox-drax-mobilenet-v3-large-m-pyramid-drax-best"
+        "yolox-m-best", "yolox-s-best"
     ]
     assert request["InputDataConfig"][2]["DataSource"]["S3DataSource"]["S3Uri"].endswith("/resume-b.pt")
     assert settings["results_s3_uri"].endswith("/results.json")
@@ -171,7 +171,7 @@ def test_comparison_models_come_from_selected_mlx_provider(tmp_path):
     config.write_text("comparison:\n  models: [yolox-m, yolox-l]\n", encoding="utf-8")
     assert comparison_models(str(config), provider="libreyolo") == ("yolox-m", "yolox-l")
     assert comparison_models(
-        str(config), provider="libreyolo", selected="yolox-m,yolox-drax-mobilenet-v3-large-m-pyramid-drax"
+        str(config), provider="libreyolo", selected="yolox-m,yolox-s"
     )[0] == "yolox-m"
     with pytest.raises(MLXUserError, match="Unknown libreyolo comparison model"):
         comparison_models(str(config), provider="libreyolo", selected="yolox-m,invalid")

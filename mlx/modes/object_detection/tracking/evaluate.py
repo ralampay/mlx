@@ -13,7 +13,8 @@ from mlx.modes.object_detection.tracking.evaluation import (
     require_motmetrics, tracking_metrics_result,
 )
 from mlx.modes.object_detection.tracking.ground_truth import (
-    prepare_tracking_ground_truth, validate_frame_count, validate_frame_range,
+    PreparedTrackingGroundTruth, prepare_tracking_ground_truth, validate_evaluation_options,
+    validate_frame_count, validate_frame_range,
 )
 from mlx.modes.object_detection.tracking.mot import read_mot_file
 
@@ -53,7 +54,9 @@ class EvaluateTracking:
                  prediction_format: str = "mlx-jsonl", iou_threshold: float = 0.5,
                  overwrite: bool = False, prediction_reader: Callable | None = None,
                  ground_truth_loader: Callable = prepare_tracking_ground_truth,
-                 result_writer: Callable = write_json_atomic):
+                 result_writer: Callable = write_json_atomic,
+                 prepared_ground_truth: PreparedTrackingGroundTruth | None = None):
+        self.prepared_ground_truth = prepared_ground_truth
         self.predictions_path, self.ground_truth_path = predictions_path, ground_truth_path
         self.output_path, self.frame_count = output_path, frame_count
         self.evaluation_mode, self.ground_truth_format = evaluation_mode, ground_truth_format
@@ -77,10 +80,17 @@ class EvaluateTracking:
             raise MLXUserError("Evaluation output must not replace an input file.")
         if self.output_path.exists() and not self.overwrite:
             raise MLXUserError(f"Tracking metrics already exist: {self.output_path}. Pass --overwrite to replace them.")
-        ground_truth, mapping = self.ground_truth_loader(
-            self.ground_truth_path, format=self.ground_truth_format, mode=self.evaluation_mode,
-            class_map_path=self.class_map_path, frame_count=self.frame_count,
-        )
+        if self.prepared_ground_truth is None:
+            ground_truth, mapping = self.ground_truth_loader(
+                self.ground_truth_path, format=self.ground_truth_format, mode=self.evaluation_mode,
+                class_map_path=self.class_map_path, frame_count=self.frame_count,
+            )
+        else:
+            validate_evaluation_options(self.evaluation_mode, self.ground_truth_format, self.class_map_path)
+            ground_truth, mapping = self.prepared_ground_truth
+            if self.evaluation_mode == "class-aware" and any(r.class_id is None for r in ground_truth):
+                raise MLXUserError("Class-aware evaluation requires labeled prepared annotations.")
+            validate_frame_range(ground_truth, self.frame_count, "Ground truth")
         reader = self.prediction_reader or (
             read_class_aware_tracking_file if self.prediction_format == "mlx-jsonl" else read_mot_file
         )

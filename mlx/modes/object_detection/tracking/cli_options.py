@@ -2,6 +2,13 @@
 from mlx.core.cli_options import CliOption, boolean_value
 
 OPTIONS = (
+    CliOption(('--no-replay',), {
+        'action': 'store_false', 'dest': 'replay', 'default': True,
+        'help': 'Skip replay export during tracking and benchmarking.',
+    }),
+    CliOption(('--replay-fps',), {'type': float, 'default': 30.0, 'help': 'Playback FPS for export-replay.'}),
+    CliOption(('--replay-width',), {'type': int, 'help': 'Canvas width for export-replay.'}),
+    CliOption(('--replay-height',), {'type': int, 'help': 'Canvas height for export-replay.'}),
     CliOption(('--evaluation-mode',), {
         'choices': ('class-agnostic', 'class-aware'), 'default': 'class-agnostic',
         'help': 'Tracking evaluation matching policy; class-aware requires labeled JSONL ground truth.',
@@ -38,7 +45,7 @@ OPTIONS = (
     CliOption(('--tracking-jsonl',), {
         'default': None,
         'dest': 'tracking_jsonl',
-        'help': 'Class-aware tracks.jsonl input for track --action export-mot or evaluate.',
+        'help': 'Class-aware tracks.jsonl input for track --action export-mot, export-replay or evaluate.',
     }),
     CliOption(('--ground-truth', '--gt-file'), {
         'default': None,

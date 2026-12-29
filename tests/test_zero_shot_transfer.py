@@ -1,8 +1,5 @@
 import json
-from pathlib import Path
-from types import SimpleNamespace
 
-import numpy as np
 import pytest
 
 from mlx.core.exceptions import MLXUserError
@@ -177,8 +174,8 @@ def test_complete_offline_gallery(tmp_path):
     )
     models = [
         {"id": "frozen", "method": "frozen", "seed": None},
-        {"id": "lora/seed-1", "method": "lora", "seed": 1},
-        {"id": "drax-hybrid/seed-1", "method": "drax-hybrid", "seed": 1},
+        {"id": "first/seed-7", "method": "first", "seed": 7},
+        {"id": "second/seed-7", "method": "second", "seed": 7},
     ]
     for model in models:
         directory = tmp_path / "runs/example" / model["id"]
@@ -203,5 +200,18 @@ def test_complete_offline_gallery(tmp_path):
     result = GenerateTransferGallery(tmp_path).execute([dataset], models)
     assert result["images"] == 1
     assert (tmp_path / "gallery/example/0-comparison.jpg").is_file()
-    assert "drax-hybrid/seed-1" in (tmp_path / "gallery/example/0.html").read_text()
+    assert "second/seed-7" in (tmp_path / "gallery/example/0.html").read_text()
     assert json.loads((tmp_path / "gallery/images.json").read_text())[0]["id"] == 0
+
+
+def test_report_uses_configured_order_and_matched_seeds():
+    from mlx.modes.object_detection.zero_shot.report import GenerateTransferReport
+
+    rows = [dict(dataset="sample", slice="all", method=method, seed=seed, mAP50_95=score)
+            for method, seeds, score in [("frozen", [None], .1), ("z", [9, 11], .5), ("a", [9, 11], .3)]
+            for seed in seeds]
+    pairs = GenerateTransferReport._comparisons(rows)
+    assert {row["baseline"] for row in pairs} == {"frozen", "a"}
+    assert all(row["candidate"] == "z" and row["n"] == 2 for row in pairs)
+    with pytest.raises(MLXUserError, match="Unpaired"):
+        GenerateTransferReport._comparisons(rows[:-1])

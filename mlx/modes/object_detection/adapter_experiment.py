@@ -14,7 +14,6 @@ from .adapter_contracts import AdapterExperimentBackend
 from mlx.modes.object_detection.adapter_baselines import LoadAdapterBaseline, baseline_root, baseline_provenance
 from mlx.modes.object_detection.feature_adapters import DEFAULT_FEATURE_ADAPTER_REGISTRY
 from mlx.modes.object_detection.prepared_adapter_data import load_prepared_adapter_dataset
-from mlx.modes.object_detection.adapter_tensors import _flatten_tensors
 from mlx.modes.object_detection.adapter_configuration import adapter_path
 
 
@@ -171,6 +170,8 @@ class RunAdapterExperiment:
         previous_study = request.output / "study.json"
         if previous_study.is_file():
             declared = json.loads(previous_study.read_text())
+            if "research_question" in declared:
+                study.setdefault("research_question", declared["research_question"])
             if (set(study["available_methods"]) <= set(declared.get("available_methods", []))
                     and set(request.seeds) <= set(declared.get("planned_seeds", []))):
                 study["available_methods"] = declared["available_methods"]

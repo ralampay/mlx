@@ -126,10 +126,10 @@ def test_cli_parses_s3_dataset_staging_options() -> None:
 
 def test_cli_parses_fine_tuning_model_s3_uri() -> None:
     namespace = build_parser().parse_args(
-        ["--model-s3-uri", "s3://models/yolo9-best.pt"]
+        ["--model-s3-uri", "s3://models/yolox-best.pt"]
     )
 
-    assert namespace.model_s3_uri == "s3://models/yolo9-best.pt"
+    assert namespace.model_s3_uri == "s3://models/yolox-best.pt"
 
 
 def test_mode_descriptors_supply_defaults_and_alias_metadata() -> None:
@@ -269,7 +269,7 @@ def test_stream_reports_interval_and_average_processing_fps():
     assert [event.payload["fps"] for event in progress] == pytest.approx([2.0, 2 / 1.5])
     assert result.elapsed_seconds == 2.5
     assert result.average_fps == pytest.approx(4 / 2.5)
-    assert events[-1].payload == {"event": "stream_summary", "average_fps": result.average_fps}
+    assert events[-1].payload == {"event": "stream_summary", "average_fps": result.average_fps, "frames_skipped": 0}
     assert source.released and not result.stopped_by_user
 
 

@@ -218,20 +218,12 @@ with custom prefixes. Use the preset matching the embedding model in comparative
 
 ```bash
 python -m mlx --mode text-embedding --action embed \
-  --model /home/ralampay/workspace/ai_models/embedding_models/multilingual-e5-small-q8_0.gguf \
+  --model ./models/embedding.gguf \
   --pooling mean --prompt-format e5 \
-  --input ~/Desktop/datasets/retrieval/scifact \
-  --output ~/Desktop/experiments/e5-scifact
-
-# Existing Gemma invocation: automatic pooling and unchanged text formatting.
-python -m mlx --mode text-embedding --action embed \
-  --model /path/to/working-gemma-model.gguf \
-  --input ~/Desktop/datasets/retrieval/scifact \
-  --output ~/Desktop/experiments/gemma-scifact
+  --input ./data/retrieval --output ./runs/embeddings
 
 python -m mlx --mode text-embedding --action benchmark \
-  --input ~/Desktop/experiments/e5-scifact \
-  --output ~/Desktop/experiments/e5-scifact-results
+  --input ./runs/embeddings --output ./runs/metrics
 ```
 
 ### Reproducibility and compatibility

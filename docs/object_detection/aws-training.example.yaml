@@ -6,7 +6,7 @@ aws:
   profile: mlx-training
   dataset_s3_uri: s3://my-dataset-bucket/datasets/object-detection.zip
   # Required only with --action fine-tune; must be an exact .pt object.
-  # model_s3_uri: s3://my-model-bucket/models/yolo9-s-drax-b5-best.pt
+  # model_s3_uri: s3://my-model-bucket/models/yolo26-best.pt
   checkpoint_s3_uri: s3://my-training-bucket/mlx-checkpoints
   instance_type: ml.g4dn.xlarge
   managed_spot: true
@@ -15,6 +15,7 @@ aws:
   max_wait_seconds: 172800
 
 training:
+  # For YOLOX, set provider to libreyolo and model to a YOLOX alias such as yolox-s.
   provider: ultralytics
   model: yolo26
   epochs: 100

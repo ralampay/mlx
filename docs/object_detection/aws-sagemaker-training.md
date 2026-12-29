@@ -1,56 +1,38 @@
 # AWS SageMaker Object-Detection Training
 
-## Model comparison
+## Model selection
 
-For the balanced 100-epoch experiment, use
-[`aws-model-comparison-balanced.yaml`](./aws-model-comparison-balanced.yaml).
-It selects the 1,000-image RSUD20K subset and trains the two models from
-scratch with matching settings. Submit and monitor the jobs sequentially:
+The [example configuration](aws-training.example.yaml) defaults to Ultralytics
+and `yolo26`. For LibreYOLO, change both entries in the existing `training`
+section. Keep your other settings.
 
-```bash
-python -m mlx --mode object-detection --platform aws --action compare-models \
-  --config docs/object_detection/aws-model-comparison-balanced.yaml \
-  --models yolox-m,yolox-drax-csp-m --format json
-python -m mlx --mode object-detection --platform aws --action comparison-status \
-  --config docs/object_detection/aws-model-comparison-balanced.yaml \
-  --experiment-id EXPERIMENT_ID --watch
-python -m mlx --mode object-detection --platform aws --action comparison-test \
-  --config docs/object_detection/aws-model-comparison-balanced.yaml \
-  --experiment-id EXPERIMENT_ID
+```yaml
+training:
+  provider: libreyolo
+  model: yolox-s
 ```
 
-The trained results are only evidence for this small subset. If YOLOX-M
-also scores near zero, the backbone comparison is inconclusive. Set
-`training.pretrained: true` in a separate run to assess the MobileNet
-ImageNet initialization; the current YOLOX-M path does not load equivalent
-pretrained weights from that flag.
+Use a [supported YOLOX alias](README.md#model-selection) for `training.model`.
+MLX checks the alias before provisioning a training, fine-tuning or resume job.
+You can still check the status of an existing YOLO9 job or stop it. To move to
+YOLOX, submit a new job and omit the old checkpoint URI. For fine-tuning, set
+`aws.model_s3_uri` to a compatible YOLOX checkpoint.
 
-The [quick comparison config](./aws-model-comparison-quick.yaml) uses the curated
-`s3://mlx-object-detection-datasets/rsud20k-quick.zip` dataset: 400 training,
-120 validation, and 200 held-out test images. Select two or more model names from
-the chosen MLX provider's catalog. The action follows the YAML training settings,
-including pretrained weights and Spot choice. This example runs 30 scratch epochs
-on demand. Each model gets an independent training job. The first starts at
-submission; `comparison-status --watch` starts each subsequent model after the
-previous job completes, so one training instance is enough. Keep the watcher
-running, or restart it later to continue. The held-out test runs in a separate
-job after all training jobs finish.
+## Model comparison
 
-The general object-detection SageMaker image installs the LibreYOLO fork at
-commit `dd1ac8d3b2d1e7b99ab078b5c589621f7c4bddc8`, which supports the
-current MLX model catalog. Training and comparison use the same image builder.
+Copy the example to `./comparison.yaml`, set your S3 locations and use the
+LibreYOLO settings above to compare two YOLOX sizes. Keep the same configuration
+for submission, monitoring and evaluation.
 
 ```bash
-python -m mlx --mode object-detection --provider libreyolo \
-  --action ls-models --names-only
 python -m mlx --mode object-detection --platform aws --action compare-models \
-  --config docs/object_detection/aws-model-comparison-quick.yaml \
-  --models yolox-m,yolox-drax-mobilenet-v3-large-m-pyramid-drax --format json
+  --config ./comparison.yaml \
+  --models yolox-m,yolox-s --format json
 python -m mlx --mode object-detection --platform aws --action comparison-status \
-  --config docs/object_detection/aws-model-comparison-quick.yaml \
+  --config ./comparison.yaml \
   --experiment-id EXPERIMENT_ID --watch
 python -m mlx --mode object-detection --platform aws --action comparison-test \
-  --config docs/object_detection/aws-model-comparison-quick.yaml \
+  --config ./comparison.yaml \
   --experiment-id EXPERIMENT_ID
 ```
 
@@ -162,12 +144,14 @@ compares against the original run specification and rejects a different dataset 
 The shared [S3 dataset training guide](../s3-dataset-training.md) documents the archive contract,
 safe extractor, and differences between local caching and SageMaker managed input.
 
-For a new fine-tuning submission, set `aws.model_s3_uri` or override it explicitly:
+For the following fine-tuning example, use `training.provider: libreyolo` and
+`training.model: yolox-s` in `./aws-fine-tune.yaml`. Set `aws.model_s3_uri` in
+that file or pass the checkpoint URI on the command line.
 
 ```bash
 python -m mlx --mode object-detection --platform aws --action fine-tune \
     --config ./aws-fine-tune.yaml \
-    --model-s3-uri s3://my-model-bucket/models/yolo9-s-drax-b5-best.pt
+    --model-s3-uri s3://my-model-bucket/models/yolox-s-best.pt
 ```
 
 The URI must identify a `.pt` checkpoint in the job Region. MLX stages it through a separate
@@ -371,7 +355,7 @@ aws:
   profile: mlx-training
   dataset_s3_uri: s3://my-dataset-bucket/datasets/object-detection.zip
   # Required for --action fine-tune; omit for ordinary training.
-  # model_s3_uri: s3://my-model-bucket/models/yolo9-s-drax-b5-best.pt
+  # model_s3_uri: s3://my-model-bucket/models/yolo26-best.pt
   checkpoint_s3_uri: s3://my-training-bucket/mlx-checkpoints
   instance_type: ml.g4dn.xlarge
   volume_size_gb: 100

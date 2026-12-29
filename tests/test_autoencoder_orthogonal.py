@@ -21,7 +21,22 @@ from mlx.modes.autoencoder.requests import AutoencoderTrainRequest
 from mlx.modes.autoencoder.adapter import AutoencoderRepresentationTransformer
 from mlx.modes.text_embedding.compression_controls import FitLinearProjection, LinearProjectionVectors
 from mlx.modes.text_embedding.experiment_config import load_experiment_config
-from mlx.modes.text_embedding.experiment_templates import orthogonal_config
+
+
+def orthogonal_config():
+    variants = [
+        {"name": "raw", "model": "orthogonal-tied", "dimensions": [2, 3]},
+        {"name": "aligned", "model": "orthogonal-tied", "loss": "mse-cosine",
+         "loss_config": {"cosine_weight": 1.0}, "dimensions": [2, 3]},
+        *({"name": kind, "kind": kind, "dimensions": [3], "evaluation_dimensions": [2, 3]}
+          for kind in ("pca", "svd")),
+        {"name": "truncate", "kind": "truncate", "dimensions": [2, 3]},
+    ]
+    return {"schema_version": 2, "phase": "confirmation", "datasets": ["one", "two"],
+            "seeds": [42, 43], "variants": variants, "training": {},
+            "secondary": [["aligned", "raw"]],
+            "selection": {"interpretation": "exploratory"}}
+
 
 
 def test_tied_geometry_initialization_and_projection():
@@ -105,8 +120,8 @@ def test_svd_control_centering_prefix_and_recipe(tmp_path):
         assert adapter.provenance['type']==kind
     path=tmp_path/'recipe.json';path.write_text(json.dumps(orthogonal_config()))
     c=load_experiment_config(path)
-    assert c.counts()=={'datasets':10,'training_runs':200,'pca_fits':50,'svd_fits':50,'retrieval_evaluations':430}
-    assert len(c.secondary)==5
+    assert c.counts() == dict(datasets=2, training_runs=16, pca_fits=4, svd_fits=4, retrieval_evaluations=38)
+    assert len(c.secondary) == 1
     assert c.selection['interpretation'].startswith('exploratory')
 
 
@@ -142,19 +157,14 @@ def test_configured_orthogonal_end_to_end_and_resume(tmp_path):
     from test_autoencoder_v2 import tiny_experiment
     command, request, calls = tiny_experiment(tmp_path, 'confirmation')
     config = orthogonal_config()
-    config.update(datasets=['one','two'], seeds=[42,43], training={
-        'epochs':1,'batch_size':4,'hidden_dim':4,'lr':.001,'val_ratio':.2,'device':'cpu'})
-    for variant in config['variants']:
-        variant['dimensions'] = [3] if variant.get('kind') in ('pca','svd') else [2,3]
-        if 'evaluation_dimensions' in variant:
-            variant['evaluation_dimensions']=[2,3]
+    config["training"] = dict(epochs=1, batch_size=4, hidden_dim=4, lr=.001, val_ratio=.2, device="cpu")
     Path(request.experiment_config).write_text(json.dumps(config))
     result=command().execute()
     assert result['training_runs']==16 and result['svd_fits']==4
     assert result['retrieval_evaluations']==38
     root=Path(request.output_path)
     report=json.loads((root/'comparison/statistics.json').read_text())
-    assert len(report['primary'])==10 and len(report['secondary'])==10
+    assert len(report['primary'])==10 and len(report['secondary'])==2
     assert len(report['difference_tests'])==10
     assert report['selection']['interpretation'].startswith('exploratory')
     assert len(list(root.glob('*/runs/svd-*/*/training/svd.npz')))==4
@@ -178,9 +188,9 @@ def test_two_sided_report_matches_scipy(tmp_path):
     path=tmp_path/'config.json';path.write_text(json.dumps(orthogonal_config()))
     config=load_experiment_config(path)
     means={(d,v.name,width):(.002*i-.009) for i,d in enumerate(config.datasets)
-           for v in config.variants for width in (384,512)}
+           for v in config.variants for width in (2,3)}
     report=AnalyzeConfiguredAutoencoders(AutoencoderRetrievalRequest(),config,tmp_path,[],tmp_path)._compare(means)
-    expected=stats.ttest_1samp([.002*i-.009 for i in range(10)],0).pvalue
+    expected=stats.ttest_1samp([.002*i-.009 for i in range(len(config.datasets))],0).pvalue
     assert report['difference_tests'][0]['p_value']==pytest.approx(expected)
     assert len(report['primary'])==10
 

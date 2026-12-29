@@ -36,6 +36,7 @@ from mlx.modes.object_detection.requests import (
     StreamObjectDetectionRequest,
     TrainObjectDetectionRequest,
 )
+from mlx.modes.object_detection.frame_selection import resolve_frame_skip
 from mlx.modes.object_detection.streaming import OpenCVFrameSink, OpenCVFrameSource
 from mlx.modes.object_detection.data import object_detection_dataset_root
 from mlx.modes.object_detection.adapter_composition import ADAPTER_ACTIONS, run_adapter_action
@@ -64,8 +65,8 @@ def run_object_detection(
         if dimension not in config["_explicit_options"]:
             config[dimension] = getattr(defaults, dimension)
     config["input_size"] = (config["width"], config["height"])
-    from mlx.modes.object_detection.distillation import validate_distillation_options
-    validate_distillation_options(config)
+    from mlx.modes.object_detection.cli_options import validate_detection_options
+    validate_detection_options(config)
     if config.get("action") == "adapter-prepare-neu-det":
         if config.get("platform", "local") != "local":
             raise MLXUserError("NEU-DET preparation is local only")
@@ -172,6 +173,7 @@ def run_object_detection(
         stream_request = StreamObjectDetectionRequest.from_config(
             {**config, "source": "camera" if action == "infer-camera" else "video"}
         )
+        frame_skip = resolve_frame_skip(stream_request.frame_skip, headless=is_json)
         detector = CreateObjectDetector(
             ObjectDetectionRequest.from_config(config), **provider_options()
         ).execute()
@@ -187,7 +189,7 @@ def run_object_detection(
                 if is_json
                 else OpenCVFrameSink(
                     title=f"MLX Object Detection ({stream_request.source.title()})",
-                    delay_ms=1 if stream_request.source == "camera" else 10,
+                    delay_ms=1 if stream_request.source == "camera" or frame_skip == "auto" else 10,
                     max_size=(960, 540),
                 )
             )
@@ -195,6 +197,8 @@ def run_object_detection(
             command = RunObjectDetectionStream(
                 detector=detector,
                 frame_source=source,
+                frame_skip=frame_skip,
+                source_kind=stream_request.source,
                 frame_sink=sink,
                 renderer=annotate_detections,
                 reporter=reporter,

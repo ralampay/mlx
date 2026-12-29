@@ -42,14 +42,16 @@ class RichWorkflowReporter:
                     message += " | GPU unavailable in PyTorch"
                 print_info(message)
                 return
+            skipped = event.payload.get("frames_skipped")
+            suffix = f" | Skipped: {skipped}" if skipped is not None else ""
             if event_name == "stream_fps":
                 self._print_fps(
                     f"FPS: {event.payload['fps']:.2f} "
-                    f"({event.payload['frames_processed']} frames processed)"
+                    f"({event.payload['frames_processed']} frames processed){suffix}"
                 )
                 return
             if event_name == "stream_summary":
-                print_success(f"{event.message} Average FPS: {event.payload['average_fps']:.2f}")
+                print_success(f"{event.message} Average FPS: {event.payload['average_fps']:.2f}{suffix}")
                 return
             if event_name == "training_summary":
                 _print_key_value_panel(

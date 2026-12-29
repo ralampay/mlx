@@ -6,6 +6,7 @@ import numpy as np
 
 from mlx.core.exceptions import MLXUserError
 from mlx.modes.object_detection.tracking.models import (
+    TrackResult,
     TrackingDetection,
     TrackingFrameResult,
 )
@@ -31,11 +32,25 @@ class RunTrackByDetectionCommand:
     ) -> TrackingFrameResult:
         validate_tracking_frame(frame)
         self._frame_index += 1
-        return self._algorithm.update(
+        result = self._algorithm.update(
             frame_index=self._frame_index,
             detections=detections,
             frame=frame,
         )
+
+        name = type(self._algorithm).__name__
+        if not isinstance(result, TrackingFrameResult):
+            raise MLXUserError(f"Tracker '{name}' must return a TrackingFrameResult.")
+        if type(result.frame_index) is not int or result.frame_index != self._frame_index:
+            raise MLXUserError(
+                f"Tracker '{name}' returned frame {result.frame_index!r}, expected {self._frame_index}."
+            )
+        for track in result.tracks:
+            if not isinstance(track, TrackResult):
+                raise MLXUserError(f"Tracker '{name}' must return TrackResult snapshots.")
+            if type(track.track_id) is not int or track.track_id < 1:
+                raise MLXUserError(f"Tracker '{name}' must return positive integer track IDs.")
+        return result
 
     def reset(self) -> None:
         self._frame_index = 0

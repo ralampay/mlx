@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Any
 
 from mlx.core.exceptions import MLXUserError
+from . import artifacts
+from .ground_truth import PreparedTrackingGroundTruth
 from mlx.modes.object_detection.tracking.class_aware import (
     ClassAwareTrackingRecord,
     read_class_aware_tracking_file,
@@ -45,6 +47,7 @@ class ExportTrackingReplay:
         frame_count: int | None = None,
         fps: float = 30.0,
         ground_truth_path: Path | None = None,
+        prepared_ground_truth: PreparedTrackingGroundTruth | None = None,
         metrics: Mapping[str, Any] | None = None,
         ground_truth_format: str = "mot",
         class_map_path: Path | None = None,
@@ -63,6 +66,7 @@ class ExportTrackingReplay:
         self.frame_count = frame_count
         self.fps = fps
         self.ground_truth_path = ground_truth_path
+        self.prepared_ground_truth = prepared_ground_truth
         self.ground_truth_format = ground_truth_format
         self.class_map_path = class_map_path
         self.metrics = metrics
@@ -137,6 +141,10 @@ class ExportTrackingReplay:
         )
 
     def _read_ground_truth(self):
+        if self.prepared_ground_truth is not None:
+            records = self.prepared_ground_truth.records
+            metadata = {(r.frame_id, r.track_id): r for r in records if r.class_id is not None}
+            return tuple(r.to_mot_record() for r in records), metadata
         if self.ground_truth_path is None:
             return (), {}
         if self.ground_truth_format == "mot" and self.class_map_path is None:
@@ -162,6 +170,10 @@ class ExportTrackingReplay:
             raise MLXUserError("Tracking replay FPS must be a finite value above zero.")
 
     def _validate_outputs(self, data_path: Path, html_path: Path) -> None:
+        artifacts.protect_inputs(
+            (data_path, html_path),
+            (self.predictions_path, self.class_aware_path, self.ground_truth_path, self.class_map_path),
+        )
         if self.overwrite:
             return
         existing = next((path for path in (data_path, html_path) if path.exists()), None)
@@ -206,7 +218,7 @@ class ExportTrackingReplay:
                 class_metadata=class_metadata,
             ),
             "ground_truth": (
-                _record_collection(ground_truth, class_metadata=ground_truth_metadata) if self.ground_truth_path else None
+                _record_collection(ground_truth, class_metadata=ground_truth_metadata) if self.ground_truth_path or self.prepared_ground_truth is not None else None
             ),
             "metrics": dict(self.metrics) if self.metrics is not None else None,
         }
@@ -238,15 +250,16 @@ class ExportTrackingReplay:
         html_path: Path,
         html_text: str,
     ) -> None:
-        data_temporary = data_path.with_name(f".{data_path.name}.tmp")
-        html_temporary = html_path.with_name(f".{html_path.name}.tmp")
+        data_temporary = artifacts.temporary_path(data_path)
+        html_temporary = artifacts.temporary_path(html_path)
         try:
             self.output_dir.mkdir(parents=True, exist_ok=True)
             data_temporary.write_text(data_text, encoding="utf-8")
             html_temporary.write_text(html_text, encoding="utf-8")
-            data_temporary.replace(data_path)
-            html_temporary.replace(html_path)
-        except OSError as exc:
+            with artifacts.publish_pair(data_path, html_path):
+                data_temporary.replace(data_path)
+                html_temporary.replace(html_path)
+        except (OSError, MLXUserError) as exc:
             cleanup_failures = []
             for temporary_path in (data_temporary, html_temporary):
                 try:

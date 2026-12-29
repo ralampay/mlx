@@ -6,6 +6,8 @@ from pathlib import Path
 import re
 import subprocess
 
+from .transfer_inputs import read_transfer_plan, verify_transfer_inputs
+
 from mlx.core.exceptions import MLXUserError
 
 
@@ -23,6 +25,13 @@ def _verified_desktop_client(pid, name):
 
 
 def active_cuda_jobs():
+    try:
+        return _query_cuda_jobs()
+    except (OSError, subprocess.CalledProcessError, ValueError) as exc:
+        raise MLXUserError(f"Cannot inspect GPU processes. Check nvidia-smi and driver access: {exc}") from exc
+
+
+def _query_cuda_jobs():
     """Keep unknown clients blocking; verify additional desktop clients via procfs."""
     result = subprocess.run(
         ["nvidia-smi", "--query-compute-apps=pid,process_name", "--format=csv,noheader,nounits"],
@@ -51,11 +60,11 @@ class ReuseCompletedTransferStudy:
     def execute(self):
         from mlx.modes.object_detection.adapter_transfer import RunQueuedTransferStudy
 
-        config = json.loads(self.configuration.read_text())
+        config = read_transfer_plan(self.configuration)
         output = Path(config["output"])
         status = output / "status.json"
         if self.resume and status.exists() and json.loads(status.read_text()).get("status") == "completed":
-            RunQueuedTransferStudy._verify(config)
+            verify_transfer_inputs(config)
             conditions = config.get("conditions") or [{"id": m} for m in config["methods"]]
             for condition in conditions:
                 for seed in config["seeds"]:

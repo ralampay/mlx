@@ -12,7 +12,7 @@ from rich.table import Table
 from mlx.cli_config import build_runtime_config, explicit_option_destinations
 from mlx.cli_routing import (
     MODE_DESCRIPTORS,
-    MODE_REGISTRY,
+    MODE_REGISTRY as MODE_REGISTRY,
     ModeRunner,
     UnknownModeError,
     resolve_mode_runner,
@@ -21,7 +21,6 @@ from mlx.cli_routing import (
 )
 from mlx.core.artifacts import json_safe
 from mlx.core.extensions import load_reference
-from mlx.core.cli_options import boolean_value as _boolean_value
 from mlx.core.exceptions import MLXAbort, MLXUserError
 from mlx.core.random import apply_global_seed, seed_everything
 from mlx.core.ui import console, print_error, print_startup, print_warning
@@ -72,12 +71,12 @@ def _render_help() -> None:
     usage.add_row("python -m mlx --mode time_series --action benchmark --model-path ./temporal-run/best.pt --input measurements.csv --synthetic-data ./synthetic/synthetic.csv --output ./quality")
     usage.add_row("python -m mlx --mode object_detection --action ls-models")
     usage.add_row("python -m mlx --mode object_detection --provider libreyolo --action ls-models")
-    usage.add_row("python -m mlx --mode object_detection --provider libreyolo --action train --dataset coco8 --model yolo9-t")
+    usage.add_row("python -m mlx --mode object_detection --provider libreyolo --action train --dataset coco8 --model yolox-t")
     usage.add_row("python -m mlx --mode object_detection --action train --dataset coco8 --model yolo26")
     usage.add_row("python -m mlx --mode object_detection --action benchmark --dataset ./dataset --model-path ./best.pt --split test --output ./benchmark")
     usage.add_row("python -m mlx --mode track --action benchmark --dataset ./benchmarks --model-path ./best.pt --track-class-id 0 --output ./tracking-results")
     usage.add_row("python -m mlx --mode object_detection --platform aws --action train --config ./aws-training.yaml")
-    usage.add_row("python -m mlx --mode object_detection --provider libreyolo --action fine-tune --model yolo9-s-drax-b5 --model-path ./best.pt --dataset ./dataset")
+    usage.add_row("python -m mlx --mode object_detection --provider libreyolo --action fine-tune --model yolox-s --model-path ./best.pt --dataset ./dataset")
     usage.add_row("python -m mlx --mode object_detection --platform aws --action fine-tune --config ./aws-fine-tune.yaml")
     usage.add_row("python -m mlx --mode object_detection --platform aws --action best-model --config ./aws-training.yaml")
     usage.add_row("python -m mlx --mode object_detection --platform aws --action status --config ./aws-training.yaml --job-name JOB_NAME --watch")

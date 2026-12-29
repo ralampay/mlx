@@ -10,8 +10,8 @@ from mlx.modes.object_detection.evaluation import (
     validate_benchmark_request,
     write_benchmark_artifacts,
 )
+from mlx.modes.object_detection.libreyolo.model_factory import load_detector_checkpoint
 from mlx.modes.object_detection.libreyolo.utils import (
-    dependency_error,
     resolve_dataset_source,
     resolve_imgsz,
     resolve_model_path,
@@ -25,11 +25,6 @@ class BenchmarkLibreYOLOObjectDetection:
 
     def execute(self):
         validate_benchmark_request(self.request)
-        try:
-            from libreyolo import LibreYOLO
-        except ImportError as exc:
-            raise dependency_error("benchmarking an object-detection model") from exc
-
         config = self.request.to_config()
         model_path = resolve_model_path(self.request.model_path, required=True)
         dataset = resolve_dataset_source({**config, "output_path": None})
@@ -38,7 +33,7 @@ class BenchmarkLibreYOLOObjectDetection:
         started_at = datetime.now(timezone.utc)
         started_clock = time.perf_counter()
         try:
-            model = LibreYOLO(str(model_path), device=self.request.device, task="detect")
+            model = load_detector_checkpoint(model_path, device=self.request.device)
             metrics = model.val(
                 batch=self.request.batch_size,
                 conf=self.request.confidence,

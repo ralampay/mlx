@@ -5,6 +5,8 @@ import math
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import artifacts
+
 from mlx.core.commands import NullWorkflowReporter, WorkflowReporter, emit
 from mlx.core.exceptions import MLXUserError
 from mlx.modes.object_detection.tracking.models import (
@@ -108,7 +110,7 @@ class ClassAwareTrackingResultWriter:
     def __init__(self, *, output_dir: Path, overwrite: bool = False) -> None:
         self.output_dir = output_dir
         self.output_path = output_dir / "tracks.jsonl"
-        self._temporary_path = output_dir / ".tracks.jsonl.tmp"
+        self._temporary_path = artifacts.temporary_path(self.output_path)
         self.overwrite = overwrite
         self._stream = None
         self.rows_written = 0
@@ -235,19 +237,9 @@ class TrackingResultWriter:
         return mot_count
 
     def finalize(self) -> Path:
-        class_aware_path = self.class_aware_writer.finalize()
-        try:
+        with artifacts.publish_pair(self.class_aware_output_path, self.output_path):
+            self.class_aware_writer.finalize()
             return self.mot_writer.finalize()
-        except Exception as exc:
-            try:
-                class_aware_path.unlink(missing_ok=True)
-            except OSError as cleanup_exc:
-                if hasattr(exc, "add_note"):
-                    exc.add_note(
-                        "Cleanup of the finalized class-aware output also failed: "
-                        f"{cleanup_exc}"
-                    )
-            raise
 
     def abort(self) -> None:
         failures = []
@@ -334,12 +326,13 @@ class ExportMOTFromClassAwareTracking:
             if not selected_class_ids or record.class_id in selected_class_ids
         )
         output_path = self.output_dir / "tracks.txt"
+        artifacts.protect_inputs([output_path], [self.source_path])
         if output_path.exists() and not self.overwrite:
             raise MLXUserError(
                 f"MOT tracking result already exists: {output_path}. "
                 "Pass --overwrite to replace it."
             )
-        temporary_path = self.output_dir / ".tracks.txt.tmp"
+        temporary_path = artifacts.temporary_path(output_path)
         try:
             self.output_dir.mkdir(parents=True, exist_ok=True)
             temporary_path.write_text(

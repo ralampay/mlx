@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable
+from typing import Protocol
 from dataclasses import dataclass
 
 import numpy as np
-from scipy.optimize import linear_sum_assignment
+from .association import associate_detections as associate_detections, box_iou as box_iou
 
 from mlx.modes.object_detection.tracking.models import (
     BoundingBox,
@@ -12,6 +13,14 @@ from mlx.modes.object_detection.tracking.models import (
     TrackStatus,
     TrackingDetection,
 )
+
+
+class MotionModel(Protocol):
+    def predict(self) -> BoundingBox: ...
+    def update(self, bounding_box: BoundingBox) -> BoundingBox: ...
+
+
+MotionFactory = Callable[[BoundingBox], MotionModel]
 
 
 class BoundingBoxKalmanFilter:
@@ -62,7 +71,7 @@ class BoundingBoxKalmanFilter:
 @dataclass(slots=True)
 class MotionTrack:
     track_id: int
-    filter: BoundingBoxKalmanFilter
+    filter: MotionModel
     bounding_box: BoundingBox
     confidence: float
     class_id: int
@@ -82,10 +91,11 @@ class MotionTrack:
         detection: TrackingDetection,
         frame_index: int,
         min_hits: int,
+        motion_factory: MotionFactory = BoundingBoxKalmanFilter,
     ) -> MotionTrack:
         return cls(
             track_id=track_id,
-            filter=BoundingBoxKalmanFilter(detection.bounding_box),
+            filter=motion_factory(detection.bounding_box),
             bounding_box=detection.bounding_box,
             confidence=detection.confidence,
             class_id=detection.class_id,
@@ -138,48 +148,6 @@ class MotionTrack:
         )
 
 
-def associate_detections(
-    tracks: Sequence[MotionTrack],
-    detections: Sequence[TrackingDetection],
-    *,
-    iou_threshold: float,
-) -> tuple[tuple[tuple[int, int], ...], tuple[int, ...], tuple[int, ...]]:
-    """Associate tracks and detections by class-aware IoU."""
-
-    if not tracks or not detections:
-        return (), tuple(range(len(tracks))), tuple(range(len(detections)))
-
-    scores = np.zeros((len(tracks), len(detections)), dtype=np.float64)
-    for track_index, track in enumerate(tracks):
-        for detection_index, detection in enumerate(detections):
-            if track.class_id == detection.class_id:
-                scores[track_index, detection_index] = box_iou(
-                    track.bounding_box,
-                    detection.bounding_box,
-                )
-
-    row_indices, column_indices = linear_sum_assignment(1.0 - scores)
-    matches = []
-    matched_tracks: set[int] = set()
-    matched_detections: set[int] = set()
-    for track_index, detection_index in zip(row_indices, column_indices):
-        if tracks[track_index].class_id != detections[detection_index].class_id:
-            continue
-        if scores[track_index, detection_index] < iou_threshold:
-            continue
-        matches.append((int(track_index), int(detection_index)))
-        matched_tracks.add(int(track_index))
-        matched_detections.add(int(detection_index))
-
-    return (
-        tuple(matches),
-        tuple(index for index in range(len(tracks)) if index not in matched_tracks),
-        tuple(
-            index for index in range(len(detections)) if index not in matched_detections
-        ),
-    )
-
-
 def validate_common_settings(
     *,
     iou_threshold: float,
@@ -192,18 +160,6 @@ def validate_common_settings(
         raise ValueError("max_age must be zero or greater.")
     if min_hits < 1:
         raise ValueError("min_hits must be one or greater.")
-
-
-def box_iou(first: BoundingBox, second: BoundingBox) -> float:
-    intersection_x1 = max(first.x1, second.x1)
-    intersection_y1 = max(first.y1, second.y1)
-    intersection_x2 = min(first.x2, second.x2)
-    intersection_y2 = min(first.y2, second.y2)
-    intersection_width = max(0.0, intersection_x2 - intersection_x1)
-    intersection_height = max(0.0, intersection_y2 - intersection_y1)
-    intersection = intersection_width * intersection_height
-    union = first.area + second.area - intersection
-    return intersection / union if union > 0.0 else 0.0
 
 
 def _box_to_measurement(bounding_box: BoundingBox) -> np.ndarray:

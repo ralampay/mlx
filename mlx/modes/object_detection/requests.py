@@ -33,9 +33,6 @@ class TrainObjectDetectionRequest(ObjectDetectionRequest):
     distill_weight: Optional[float] = None
     distill_temperature: Optional[float] = None
     distill_mask_ratio: Optional[float] = None
-    incremental_adapter: bool = False
-    incremental_adapter_train_only: bool = False
-    incremental_adapter_type: Optional[str] = None
     optimizer: str = "auto"
     nbs: int = 64
     warmup_epochs: float = 3.0
@@ -87,6 +84,7 @@ class StreamObjectDetectionRequest(ObjectDetectionRequest):
     source: str = "camera"
     file_path: Optional[str] = None
     camera_index: int = 0
+    frame_skip: int | str | None = None
 
 
 @dataclass(frozen=True)

@@ -59,6 +59,6 @@ class LoadLibreYOLODetector:
                 self.model_path, self.adapter_path, device=self.device,
                 **({"registry": self.registry} if self.registry is not None else {}),
             ).execute()
-        from libreyolo import LibreYOLO
+        from .model_factory import load_detector_checkpoint
 
-        return LibreYOLO(str(self.model_path), device=self.device, task="detect")
+        return load_detector_checkpoint(self.model_path, device=self.device)

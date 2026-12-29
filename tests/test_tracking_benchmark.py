@@ -237,3 +237,87 @@ def test_runner_ignores_implicit_split_and_json_disables_display(monkeypatch):
                          "_explicit_options": set(), "output_format": "json"})
     assert captured[0].split is None
     assert not captured[0].tracking.display
+
+
+def test_custom_registries_and_resource_ownership(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from mlx.modes.object_detection.providers import ProviderRegistry
+    from mlx.modes.object_detection.tracking.algorithms import ByteTrackAlgorithm
+    from mlx.modes.object_detection.tracking.registry import TrackerRegistry
+    from mlx.modes.object_detection.tracking.runner import run_tracking
+
+    instances = []
+    released = []
+
+    class CustomTracker(ByteTrackAlgorithm):
+        def __init__(self):
+            super().__init__()
+            instances.append(self)
+
+    class Source(SequenceFrameSource):
+        def release(self):
+            assert self not in released
+            released.append(self)
+            super().release()
+
+    provider = SimpleNamespace(create_detector=lambda request: Detector())
+    monkeypatch.setitem(sys.modules, "test_tracking_plugin", SimpleNamespace(
+        Tracker=CustomTracker, provider=lambda: provider,
+    ))
+    trackers = TrackerRegistry({"custom": "test_tracking_plugin:Tracker"})
+    providers = ProviderRegistry({"fake": "test_tracking_plugin:provider"})
+    assert run_tracking({"action": "ls-trackers", "output_format": "json"},
+                        tracker_registry=trackers) == ("custom",)
+    for key in ("one", "two"):
+        sequence(tmp_path / "dataset", key)
+    request = TrackingBenchmarkRequest(
+        str(tmp_path / "dataset"), TrackingRequest(
+            provider="fake", tracker="custom", output_path=str(tmp_path / "out"),
+        ), real_time_results=False,
+    )
+    result = BenchmarkTrackingDataset(
+        request, source_factory=Source, tracker_registry=trackers, provider_registry=providers,
+    ).execute()
+    assert result.complete
+    assert len(instances) == len(released) == 2
+    assert all(row["mota"] == 1 for row in result.sequences)
+
+
+def test_benchmark_reuses_preflight_and_skips_replay(tmp_path, monkeypatch):
+    from mlx.modes.object_detection.tracking import ground_truth
+
+    dataset = tmp_path / "input"
+    sequence(dataset)
+    reads = []
+    read = ground_truth.read_tracking_ground_truth
+
+    def counted(path, format):
+        reads.append(path)
+        return read(path, format)
+
+    monkeypatch.setattr(ground_truth, "read_tracking_ground_truth", counted)
+    request = TrackingBenchmarkRequest(
+        str(dataset), TrackingRequest(output_path=str(tmp_path / "results"), replay=False),
+        real_time_results=False,
+    )
+    result = BenchmarkTrackingDataset(request, detector=Detector()).execute()
+    assert result.complete and len(reads) == 1
+    assert result.sequences[0]["mota"] == 1
+    assert not list(result.output_path.rglob("replay.*"))
+
+
+def test_benchmark_rejects_overwriting_tracker_config(tmp_path):
+    dataset, output = tmp_path / "input", tmp_path / "out"
+    seq = sequence(dataset)
+    config = output / seq.key / "metrics.json"
+    config.parent.mkdir(parents=True)
+    config.write_text("{}")
+    request = TrackingBenchmarkRequest(
+        str(dataset), TrackingRequest(
+            output_path=str(output), tracker_config=str(config), overwrite=True,
+        ), real_time_results=False,
+    )
+    with pytest.raises(MLXUserError, match="input files"):
+        BenchmarkTrackingDataset(request, detector=Detector()).execute()
+    assert config.read_text() == "{}"

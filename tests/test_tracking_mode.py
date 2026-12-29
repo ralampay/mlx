@@ -819,3 +819,122 @@ def test_tracking_video_command_validates_ground_truth_before_inference(
             algorithm=ByteTrackAlgorithm(),
             frame_source=FakeFrameSource(),
         ).execute()
+
+
+def test_deferred_replay_and_offline_cli(tmp_path):
+    from mlx.modes.object_detection.tracking.runner import run_tracking
+
+    def unexpected(**kwargs):
+        pytest.fail("Replay was disabled")
+
+    config = vars(build_parser().parse_args(["--mode", "track", "--no-replay", "--output", str(tmp_path)]))
+    result = RunTrackingVideo(
+        TrackingRequest.from_config(config), frame_source=FakeFrameSource(),
+        detector=FakeDetector(), replay_factory=unexpected,
+    ).execute()
+    assert result.replay_data_path is result.replay_html_path is None
+    assert not list(tmp_path.glob("replay.*"))
+    args = build_parser().parse_args([
+        "--mode", "track", "--action", "export-replay", "--file-path", str(result.output_path),
+        "--tracking-jsonl", str(result.class_aware_output_path), "--output", str(tmp_path),
+        "--frame-count", "4", "--replay-width", "40", "--replay-height", "30", "--replay-fps", "12",
+    ])
+    exported = run_tracking(vars(args))
+    payload = json.loads(exported.data_path.read_text())
+    assert payload["frame_count"] == 4
+    assert payload["canvas"] == {"width": 40, "height": 30}
+    assert payload["fps"] == 12
+    assert exported.html_path.is_file()
+
+
+def test_injected_postprocessing_shares_prepared_annotations(tmp_path):
+    from mlx.modes.object_detection.tracking import EvaluateTracking
+
+    seen = []
+    gt = tmp_path / "gt.txt"
+    gt.write_text("1,1,5,5,10,10,0.75,-1,-1,-1\n")
+
+    def evaluator(**options):
+        seen.append(options["prepared_ground_truth"])
+        gt.unlink()
+        return EvaluateTracking(**options)
+
+    def replay(**options):
+        seen.append(options["prepared_ground_truth"])
+        return ExportTrackingReplay(**options)
+
+    result = RunTrackingVideo(
+        TrackingRequest(ground_truth=str(gt), output_path=str(tmp_path)),
+        detector=FakeDetector(), frame_source=FakeFrameSource(),
+        evaluator_factory=evaluator, replay_factory=replay,
+    ).execute()
+    assert seen[0] is seen[1]
+    assert result.metrics_path.is_file()
+    annotations = json.loads(result.replay_data_path.read_text())["ground_truth"]
+    assert annotations["track_count"] == 1
+    assert annotations["records"][0]["confidence"] == 0.75
+
+
+def test_setup_failure_releases_injected_resources(tmp_path):
+    from unittest.mock import Mock
+    source, sink = Mock(), Mock()
+    with pytest.raises(MLXUserError, match="Unsupported tracker"):
+        RunTrackingVideo(
+            TrackingRequest(tracker="unknown", output_path=str(tmp_path)),
+            frame_source=source, frame_sink=sink, renderer=annotate_tracks,
+        ).execute()
+    source.release.assert_called_once_with()
+    sink.close.assert_called_once_with()
+
+
+def test_tracking_runner_uses_custom_aliases_for_video(tmp_path, monkeypatch):
+    from mlx.modes.object_detection.providers import ProviderRegistry
+    from mlx.modes.object_detection.tracking import TrackerRegistry, session
+    from mlx.modes.object_detection.tracking.runner import run_tracking
+
+    video = tmp_path / "source"
+    video.touch()
+    source = FakeFrameSource()
+    monkeypatch.setattr(session, "OpenCVFrameSource", lambda **kwargs: source)
+    monkeypatch.setitem(sys.modules, "custom_video_plugin", SimpleNamespace(
+        provider=lambda: SimpleNamespace(create_detector=lambda request: FakeDetector()),
+        Tracker=ByteTrackAlgorithm,
+    ))
+    result = run_tracking(
+        {"provider": "custom", "tracker": "research", "file_path": str(video),
+         "output_path": str(tmp_path), "output_format": "json", "replay": False},
+        tracker_registry=TrackerRegistry({"research": "custom_video_plugin:Tracker"}),
+        provider_registry=ProviderRegistry({"custom": "custom_video_plugin:provider"}),
+    )
+    assert result.frames_processed == 2
+    assert result.tracks_written > 0 and source.released
+
+
+def test_custom_writer_can_skip_file_postprocessing(tmp_path):
+    class Writer:
+        output_path = tmp_path / "custom"
+        rows_written = 0
+
+        def start(self):
+            self.results = []
+
+        def write(self, result):
+            self.results.append(result)
+            self.rows_written += len(result.tracks)
+            return len(result.tracks)
+
+        def finalize(self):
+            return self.output_path
+
+        def abort(self):
+            pytest.fail("Unexpected writer abort")
+
+    writer = Writer()
+    result = RunTrackingVideo(
+        TrackingRequest(output_path=str(tmp_path), replay=False),
+        detector=FakeDetector(), frame_source=FakeFrameSource(), writer=writer,
+    ).execute()
+    assert len(writer.results) == result.frames_processed == 2
+    assert result.output_path == writer.output_path
+    assert result.class_aware_output_path is None
+    assert not list(tmp_path.iterdir())

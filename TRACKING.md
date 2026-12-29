@@ -153,7 +153,7 @@ frames/videos directly without compilation, a window, or annotated output. Use
 the window. `--split train`, `--split val`, or `--split test` filters sequences only when
 explicitly supplied; otherwise all discovered splits are evaluated.
 
-Each result sequence directory contains `tracks.txt`, `tracks.jsonl`, `metrics.json`,
+By default, each result sequence directory contains `tracks.txt`, `tracks.jsonl`, `metrics.json`,
 `replay.json`, and `replay.html`, plus the two videos in visual mode. Root `summary.json`
 and `summary.csv` compare sequences; `run_metadata.json` records settings and provenance.
 MOTA, IDF1, mean matched IoU, precision, recall, and error counts are finalized after
@@ -211,10 +211,26 @@ trackers automatically receive the same display behavior when they return valid
 
 ## Portable 2D Replay Without the Video
 
-Every completed tracking run exports `replay.json` and `replay.html`. Open
+By default, each completed tracking run exports `replay.json` and `replay.html`. Open
 `replay.html` directly in a browser to inspect the run after the model and source
 video have been removed. The HTML embeds its data and assets, so it requires no web
 server, CDN, Python environment, or network connection.
+
+Use `--no-replay` with `run` or `benchmark` to skip the in-memory replay projection.
+Metrics and prediction files remain available. To export later from saved tracks, run
+
+```bash
+python -m mlx --mode track --action export-replay \
+    --file-path ./tracking-run/tracks.txt \
+    --tracking-jsonl ./tracking-run/tracks.jsonl \
+    --output ./tracking-run --replay-fps 30
+```
+
+Only the MOT file and output directory are required. The optional JSONL file supplies
+class metadata. Supply `--frame-count` to preserve trailing empty frames and
+`--replay-width` and `--replay-height` for the original canvas. Otherwise the exporter
+infers these values from the records. Ground truth and class maps use the usual tracking
+flags. Deferred export does not rerun inference or scoring.
 
 The player provides:
 

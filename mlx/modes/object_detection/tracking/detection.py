@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -15,6 +16,11 @@ from mlx.modes.object_detection.tracking.models import (
     TrackingFrameResult,
 )
 from mlx.modes.object_detection.tracking.protocols import TrackingAlgorithm
+
+
+if TYPE_CHECKING:
+    from mlx.modes.object_detection.providers import ProviderRegistry
+    from .requests import TrackingRequest
 
 
 def to_tracking_detections(
@@ -32,6 +38,19 @@ def to_tracking_detections(
         for detection in detections
         if class_ids is None or detection.class_id in class_ids
     )
+
+
+def create_tracking_detector(
+    request: TrackingRequest, provider_registry: ProviderRegistry | None = None,
+) -> DetectionAdapter:
+    from mlx.modes.object_detection.commands import CreateObjectDetector
+    from mlx.modes.object_detection.providers import get_provider
+    from mlx.modes.object_detection.requests import ObjectDetectionRequest
+
+    provider = get_provider(request.provider, registry=provider_registry)
+    return CreateObjectDetector(
+        ObjectDetectionRequest.from_config(request.detector_config()), provider=provider,
+    ).execute()
 
 
 class RunObjectDetectionTrackingCommand:

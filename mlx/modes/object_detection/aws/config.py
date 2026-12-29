@@ -265,6 +265,12 @@ def load_aws_training_config(
         raise MLXUserError("aws.resource_prefix must contain 1-40 characters.")
 
     request = TrainObjectDetectionRequest.from_config(training)
+    if action in {"train", "fine-tune", "resume"}:
+        from mlx.modes.object_detection.providers import get_provider
+
+        validate_model = getattr(get_provider(request.provider), "validate_training_model", None)
+        if validate_model is not None:
+            validate_model(request.model)
     return AwsTrainingConfig(
         dataset_s3_uri=dataset_uri,
         checkpoint_s3_uri=checkpoint_uri,

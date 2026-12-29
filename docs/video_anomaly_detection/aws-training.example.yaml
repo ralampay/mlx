@@ -2,8 +2,8 @@ version: 1
 
 aws:
   region: REPLACE_WITH_DATASET_BUCKET_REGION
-  dataset_s3_uri: s3://mlx-video-anomaly-datasets/avenue-video-anomaly-detection.zip
-  output_s3_uri: s3://REPLACE_RESULTS_BUCKET/video-anomaly/avenue
+  dataset_s3_uri: s3://example-datasets/video.zip
+  output_s3_uri: s3://REPLACE_RESULTS_BUCKET/video-anomaly/example
   instance_type: ml.g6e.2xlarge
   volume_size_gb: 200
   managed_spot: true
@@ -15,7 +15,7 @@ aws:
   network_isolation: false
   tags:
     project: mlx-video-anomaly
-    dataset: avenue
+    dataset: example
 
 training:
   pretrained: true

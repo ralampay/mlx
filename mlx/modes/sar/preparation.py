@@ -43,11 +43,11 @@ def annotation_metadata(archive, measurement):
 
 class SafeRasterPreparer:
     def prepare(self, archive_path, request, destination):
+        members = measurement_members(inspect_archive(archive_path), request.polarization)
         try:
             import rasterio
         except ImportError as exc:
             raise MLXUserError("SAFE preparation requires the SAR extra: pip install -e '.[sar]'") from exc
-        members = measurement_members(inspect_archive(archive_path), request.polarization)
         scene_id = safe_component(PurePosixPath(members[0]).parts[0].removesuffix(".SAFE"))
         if (Path(request.output).expanduser() / scene_id).exists():
             raise MLXUserError(f"Prepared scene already exists: {scene_id}. Choose a new output directory or remove the old prepared scene.")

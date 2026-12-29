@@ -9,6 +9,15 @@ import torch
 from mlx.core.artifacts import write_json_atomic
 from mlx.core.exceptions import MLXUserError
 from .adapter_backend import VerifyFoundationCheckpoint, build_experimental_yolox, require_experiment_device
+from .adapter_execution import LibreYOLOExperimentBackend
+
+
+class LibreYOLOTransferBackend(LibreYOLOExperimentBackend):
+    def calibrate(self, request, classes):
+        return CalibrateTransferBatch(request, classes).execute()
+
+    def cache_predictions(self, request, method, seed, classes):
+        return CacheTransferPredictions(request, method, seed, classes).execute()
 
 
 def build_transfer_model(request, method, seed, classes, *, registry=None):
@@ -41,13 +50,14 @@ class CalibrateTransferBatch:
             raise MLXUserError("Transfer calibration requires CUDA")
         records = json.loads((request.dataset / "manifest.json").read_text())["selected_images"]
         dense = max((r for r in records if r["split"] == "train"), key=lambda r: len(r["boxes"]))
+        effective = request.batch_size * request.gradient_accumulation
         profiles = {}
         for method in request.methods:
             safe, probes = 0, []
-            for batch in (1,2,4,8):
+            for batch in (n for n in range(1, effective + 1) if effective % n == 0):
                 model = optimizer = scaler = images = targets = loss = outputs = None
                 try:
-                    model, _ = build_transfer_model(request, method, 42, self.classes, registry=self.registry)
+                    model, _ = build_transfer_model(request, method, request.seeds[0], self.classes, registry=self.registry)
                     model.to(device).train()
                     for module in model.modules():
                         if isinstance(module, torch.nn.modules.batchnorm._BatchNorm) and not any(p.requires_grad for p in module.parameters()):
@@ -96,7 +106,7 @@ class CalibrateTransferBatch:
                 raise MLXUserError(f"No batch size with 25% headroom for {method}")
         selected = min(p["safe_batch"] for p in profiles.values())
         result = {"status":"completed","profiles":profiles,"physical_batch_size":selected,
-                  "gradient_accumulation":8//selected,"effective_batch_size":8}
+                  "gradient_accumulation":effective//selected,"effective_batch_size":effective}
         write_json_atomic(request.output / "calibration.json", result)
         return result
 
@@ -123,7 +133,7 @@ class CacheTransferPredictions:
             load_transfer_state_dict(model,payload["state"])
         else:
             config = json.loads((run / "config.json").read_text())
-            payload = load_untrusted_torch_file(config.get("export_checkpoint_path",config["selected_checkpoint_path"]),map_location="cpu")
+            payload = load_untrusted_torch_file(config.get("export_checkpoint_path") or config["selected_checkpoint_path"],map_location="cpu")
             model.load_state_dict(payload["model"],strict=True)
         del payload
         wrapper = build_experimental_yolox(model.float().eval(),info,request.device)

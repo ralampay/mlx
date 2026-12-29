@@ -24,10 +24,13 @@ python -m mlx --mode object-detection --action adapter-zero-shot-report \
 ```
 
 `prepare` copies and verifies models/datasets and calibrates the batch. `pilot` evaluates
-24 metadata-stratified images for foundation, LoRA seed 1 and revised hybrid seed 1 on
+up to 24 metadata-stratified images for the foundation and the first seed of each method on
 each dataset. `all` evaluates every configured model, then generates the report/gallery.
 No real run changes its batch after OOM. Native validation/test aliases are evaluated once.
-The report action needs no GPU and never repeats inference.
+The report action needs no GPU and never repeats inference. Calibration uses the
+model with the most trainable parameters recorded at training. The first trained
+method is the reference for paired tests. Gallery highlights compare the first
+two trained methods across shared seeds.
 
 For standalone model reconstruction, copy the entire `models` directory anywhere:
 
@@ -37,7 +40,7 @@ from mlx.modes.object_detection.zero_shot.data import read_json
 from mlx.modes.object_detection.libreyolo.zero_shot_backend import LibreYOLOTransferEvaluator
 bundle = Path('/relocated/models')
 entry = next(m for m in read_json(bundle/'manifest.json')['models']
-             if m['id'] == 'drax-hybrid/seed-1')
+             if m['method'] != 'frozen')
 model = LibreYOLOTransferEvaluator('cuda').load(bundle, entry)
 ```
 

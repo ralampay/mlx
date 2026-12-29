@@ -1,7 +1,6 @@
 """Opt-in, offline real-provider check: MLX_DISTILLATION_SMOKE=1 pytest this file."""
 import math
 import os
-from pathlib import Path
 
 import pytest
 
@@ -45,7 +44,7 @@ def test_real_train_resume_and_student_only_inference(tmp_path, monkeypatch, cap
             values.update(workers=0, patience=0, no_aug_epochs=0, mosaic_prob=0, mixup_prob=0)
             return values
         monkeypatch.setattr(TrainLibreYOLOObjectDetection, '_build_train_kwargs', small_kwargs)
-        config = dict(provider='libreyolo', model='yolox-drax-mobilenet-v3-large-n',
+        config = dict(provider='libreyolo', model='yolox-n',
                       dataset_path=str(data), output_path=str(tmp_path / 'run'), run_name='smoke',
                       distiller=str(teacher_path), distill_loss=loss_type, pretrained=False,
                       epochs=1, batch_size=2, nbs=2, height=64, width=64, device='cpu',

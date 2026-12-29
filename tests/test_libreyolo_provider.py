@@ -9,7 +9,6 @@ import numpy as np
 import pytest
 from torch import nn
 
-from mlx.cli import build_parser
 from mlx.core.exceptions import MLXUserError
 from mlx.core.model_listing import ModelParameterSummary
 from mlx.modes.object_detection.commands import CreateObjectDetector
@@ -23,41 +22,17 @@ from mlx.modes.object_detection.providers import PROVIDER_REGISTRY
 from mlx.modes.object_detection.requests import ObjectDetectionRequest
 
 
-def _install_fake_libreyolo(monkeypatch, *, LibreYOLO, LibreYOLO9=None) -> None:
-    class FakeDraxConfig:
-        def __init__(self, **kwargs):
-            self.__dict__.update(kwargs)
-
+def _install_fake_libreyolo(monkeypatch, *, LibreYOLO, LibreYOLOX=None) -> None:
     module = SimpleNamespace(LibreYOLO=LibreYOLO)
-    if LibreYOLO9 is not None:
-        module.LibreYOLO9 = LibreYOLO9
+    if LibreYOLOX is not None:
+        module.LibreYOLOX = LibreYOLOX
     monkeypatch.setitem(sys.modules, "libreyolo", module)
-    monkeypatch.setitem(
-        sys.modules,
-        "libreyolo.models.yolo9",
-        SimpleNamespace(DraxConfig=FakeDraxConfig),
-    )
 
 
 def test_libreyolo_provider_is_registered_lazily() -> None:
     assert PROVIDER_REGISTRY["libreyolo"] == (
         "mlx.modes.object_detection.libreyolo.provider:get_provider"
     )
-
-
-def test_cli_parses_incremental_adapter_training_options() -> None:
-    parsed = build_parser().parse_args(
-        [
-            "--incremental-adapter",
-            "--incremental-adapter-train-only",
-            "--incremental-adapter-type",
-            "conv_bottleneck",
-        ]
-    )
-
-    assert parsed.incremental_adapter is True
-    assert parsed.incremental_adapter_train_only is True
-    assert parsed.incremental_adapter_type == "conv_bottleneck"
 
 
 def test_dependency_metadata_uses_current_ralampay_fork() -> None:
@@ -166,7 +141,7 @@ def test_libreyolo_training_maps_options_and_selects_best(monkeypatch, tmp_path:
     constructor_calls = []
     train_calls = []
 
-    class FakeYOLO9:
+    class FakeYOLOX:
         def __init__(self, **kwargs):
             constructor_calls.append(kwargs)
 
@@ -189,11 +164,11 @@ def test_libreyolo_training_maps_options_and_selects_best(monkeypatch, tmp_path:
     _install_fake_libreyolo(
         monkeypatch,
         LibreYOLO=lambda *args, **kwargs: pytest.fail("checkpoint loader was not expected"),
-        LibreYOLO9=FakeYOLO9,
+        LibreYOLOX=FakeYOLOX,
     )
     results = TrainLibreYOLOObjectDetection(
         {
-            "model": "yolo9-t",
+            "model": "yolox-t",
             "dataset_path": str(dataset),
             "output_path": str(project),
             "run_name": "trial",
@@ -227,73 +202,15 @@ def test_libreyolo_training_maps_options_and_selects_best(monkeypatch, tmp_path:
     assert results["checkpoint_path"] == results["model_path"]
 
 
-def test_libreyolo_training_forwards_incremental_adapter_options(
-    monkeypatch, tmp_path: Path
-) -> None:
-    dataset = tmp_path / "dataset"
-    dataset.mkdir()
-    (dataset / "data.yaml").write_text("names: {0: thing}\n", encoding="utf-8")
-    foundation = tmp_path / "foundation.pt"
-    foundation.touch()
-    train_calls = []
-
-    class FakeLoadedModel:
-        def train(self, *, incremental_adapter, incremental_adapter_train_only, incremental_adapter_type, **kwargs):
-            train_calls.append({
-                **kwargs, "incremental_adapter": incremental_adapter,
-                "incremental_adapter_train_only": incremental_adapter_train_only,
-                "incremental_adapter_type": incremental_adapter_type,
-            })
-            return {}
-
-    _install_fake_libreyolo(
-        monkeypatch,
-        LibreYOLO=lambda *args, **kwargs: FakeLoadedModel(),
-    )
-
-    TrainLibreYOLOObjectDetection(
-        {
-            "model": "yolox-drax-mobilenet-v3-large-s",
-            "model_path": str(foundation),
-            "dataset_path": str(dataset),
-            "incremental_adapter": True,
-            "incremental_adapter_train_only": True,
-            "incremental_adapter_type": "conv_bottleneck",
-        }
-    ).execute()
-
-    assert train_calls[0]["incremental_adapter"] is True
-    assert train_calls[0]["incremental_adapter_train_only"] is True
-    assert train_calls[0]["incremental_adapter_type"] == "conv_bottleneck"
-    assert "pretrained" not in train_calls[0]
-
-
 def test_libreyolo_training_rejects_loss_clip() -> None:
     with pytest.raises(MLXUserError, match="loss-clip is not supported"):
         TrainLibreYOLOObjectDetection({"loss_clip": 1.0}).execute()
 
 
-def test_libreyolo_training_rejects_train_only_without_adapter() -> None:
-    with pytest.raises(MLXUserError, match="requires --incremental-adapter"):
-        TrainLibreYOLOObjectDetection(
-            {"incremental_adapter_train_only": True}
-        ).execute()
-
-
-def test_libreyolo_training_rejects_adapter_type_without_adapter() -> None:
-    with pytest.raises(MLXUserError, match="requires --incremental-adapter"):
-        TrainLibreYOLOObjectDetection(
-            {"incremental_adapter_type": "conv_bottleneck"}
-        ).execute()
-
-
-def test_libreyolo_training_rejects_adapter_for_other_families(monkeypatch) -> None:
-    _install_fake_libreyolo(monkeypatch, LibreYOLO=lambda *args, **kwargs: None)
-
-    with pytest.raises(MLXUserError, match="supported only for"):
-        TrainLibreYOLOObjectDetection(
-            {"model": "yolox-s", "incremental_adapter": True}
-        ).execute()
+@pytest.mark.parametrize("option", ["incremental_adapter", "incremental_adapter_train_only", "incremental_adapter_type"])
+def test_retired_adapter_options_cannot_silently_start_full_training(option):
+    with pytest.raises(MLXUserError, match="no longer supported"):
+        TrainLibreYOLOObjectDetection({"model": "yolox-s", option: True}).execute()
 
 
 def test_libreyolo_training_auto_resumes_existing_last_checkpoint(
@@ -322,11 +239,11 @@ def test_libreyolo_training_auto_resumes_existing_last_checkpoint(
     _install_fake_libreyolo(
         monkeypatch,
         LibreYOLO=fake_factory,
-        LibreYOLO9=lambda **kwargs: pytest.fail("scratch model was not expected"),
+        LibreYOLOX=lambda **kwargs: pytest.fail("scratch model was not expected"),
     )
     results = TrainLibreYOLOObjectDetection(
         {
-            "model": "yolo9-t",
+            "model": "yolox-t",
             "dataset_path": str(dataset),
             "output_path": str(project),
             "run_name": "trial",
@@ -338,9 +255,6 @@ def test_libreyolo_training_auto_resumes_existing_last_checkpoint(
     assert load_calls == [(str(last.resolve()), {"device": "cpu", "task": "detect"})]
     assert train_calls[0]["resume"] is True
     assert "pretrained" not in train_calls[0]
-    assert "incremental_adapter" not in train_calls[0]
-    assert "incremental_adapter_train_only" not in train_calls[0]
-    assert "incremental_adapter_type" not in train_calls[0]
     assert results["checkpoint_path"] == str(last.resolve())
 
 
@@ -352,12 +266,12 @@ def test_libreyolo_training_rejects_non_pt_warm_start(
     _install_fake_libreyolo(
         monkeypatch,
         LibreYOLO=lambda *args, **kwargs: None,
-        LibreYOLO9=lambda *args, **kwargs: None,
+        LibreYOLOX=lambda *args, **kwargs: None,
     )
 
     with pytest.raises(MLXUserError, match="PyTorch checkpoint"):
         TrainLibreYOLOObjectDetection(
-            {"model": "yolo9-t", "model_path": str(checkpoint)}
+            {"model": "yolox-t", "model_path": str(checkpoint)}
         ).execute()
 
 
@@ -407,121 +321,24 @@ def test_libreyolo_conversion_moves_export_to_requested_target(
 def test_libreyolo_listing_builds_canonical_configurations(monkeypatch) -> None:
     calls = []
 
-    class FakeYOLO9:
-        def __init__(self, architecture_variant=None, **kwargs):
-            if architecture_variant is not None:
-                kwargs["architecture_variant"] = architecture_variant
+    class FakeYOLOX:
+        def __init__(self, **kwargs):
             calls.append(kwargs)
             self.model = nn.Linear(3, 2)
 
     _install_fake_libreyolo(
         monkeypatch,
         LibreYOLO=lambda *args, **kwargs: None,
-        LibreYOLO9=FakeYOLO9,
+        LibreYOLOX=FakeYOLOX,
     )
 
-    for constructor in (
-        "LibreYOLOX", "LibreYOLO9DraxMobileNetV3Large", "LibreYOLOXDraxMobileNetV3Large",
-        "LibreYOLOXDraxCSPM", "LibreYOLOXDraxCSPFusionM",
-    ):
-        setattr(sys.modules["libreyolo"], constructor, FakeYOLO9)
     summaries = ListLibreYOLOModels().execute()
-
-    assert summaries[:5] == [
-        ModelParameterSummary("yolo9-t", 8),
-        ModelParameterSummary("yolo9-s", 8),
-        ModelParameterSummary("yolo9-m", 8),
-        ModelParameterSummary("yolo9-c", 8),
-        ModelParameterSummary("yolo9-s-drax-b5", 8),
-    ]
-    assert len(summaries) == 27
-    assert {summary.model_name for summary in summaries} == {case[0] for case in _MODEL_CASES} | {
-        f"yolox-drax-mobilenet-v3-large-l-{v}" for v in ("refine-p3p4", "spp-p5", "balanced-drax")
-    } | {
-        "yolox-drax-mobilenet-v3-large-m-pyramid-drax",
-        "yolox-drax-csp-m",
-        "yolox-drax-csp-fusion-m",
-    }
-    assert all(summary.parameter_count == 8 for summary in summaries)
-    assert [call["size"] for call in calls[:5]] == ["t", "s", "m", "c", "s"]
+    assert summaries == [ModelParameterSummary(alias, 8) for alias, _, _ in _MODEL_CASES]
+    assert [call["size"] for call in calls] == [size for _, _, size in _MODEL_CASES]
     assert all(call["device"] == "cpu" and call["model_path"] is None for call in calls)
-    assert all("drax_config" not in call for call in calls[:4] + calls[5:])
-    drax_config = calls[4]["drax_config"]
-    assert drax_config.enabled is True
-    assert drax_config.stages == ("b5",)
-    assert drax_config.use_attention is True
-    assert drax_config.efficient is True
-    assert drax_config.fusion_mode == "average"
-    assert drax_config.drop_path == 0.0
 
 
-def test_libreyolo_training_builds_documented_drax_configuration(
-    monkeypatch, tmp_path: Path
-) -> None:
-    dataset = tmp_path / "dataset"
-    dataset.mkdir()
-    (dataset / "data.yaml").write_text("names: {0: thing}\n", encoding="utf-8")
-    constructor_calls = []
-
-    class FakeYOLO9:
-        def __init__(self, **kwargs):
-            constructor_calls.append(kwargs)
-
-        def train(self, **kwargs):
-            return {}
-
-    _install_fake_libreyolo(
-        monkeypatch,
-        LibreYOLO=lambda *args, **kwargs: pytest.fail("checkpoint loader was not expected"),
-        LibreYOLO9=FakeYOLO9,
-    )
-
-    TrainLibreYOLOObjectDetection(
-        {
-            "model": "yolo9-s-drax-b5",
-            "dataset_path": str(dataset),
-            "output_path": str(tmp_path / "runs"),
-            "device": "cpu",
-        }
-    ).execute()
-
-    assert len(constructor_calls) == 1
-    call = constructor_calls[0]
-    assert call["size"] == "s"
-    drax_config = call["drax_config"]
-    assert drax_config.enabled is True
-    assert drax_config.stages == ("b5",)
-    assert drax_config.use_attention is True
-    assert drax_config.efficient is True
-    assert drax_config.fusion_mode == "average"
-    assert drax_config.drop_path == 0.0
-
-
-def test_installed_libreyolo_can_construct_scratch_yolo9_t() -> None:
-    libreyolo = pytest.importorskip("libreyolo")
-
-    model = libreyolo.LibreYOLO9(
-        model_path=None,
-        size="t",
-        device="cpu",
-        task="detect",
-    )
-
-    assert sum(parameter.numel() for parameter in model.model.parameters()) > 0
-
-
-_MODEL_CASES = [
-    (f"{alias}-{size}", constructor, size)
-    for alias, constructor, sizes in (
-        ("yolo9", "LibreYOLO9", "tsmc"),
-        ("yolox", "LibreYOLOX", "ntsmlx"),
-        ("yolo9-drax-mobilenet-v3-large", "LibreYOLO9DraxMobileNetV3Large", "tsmc"),
-        ("yolox-drax-mobilenet-v3-large", "LibreYOLOXDraxMobileNetV3Large", "ntsmlx"),
-        ("yolox-drax-csp", "LibreYOLOXDraxCSPM", "m"),
-        ("yolox-drax-csp-fusion", "LibreYOLOXDraxCSPFusionM", "m"),
-    )
-    for size in sizes
-] + [("yolo9-s-drax-b5", "LibreYOLO9", "s")]
+_MODEL_CASES = [(f"yolox-{size}", "LibreYOLOX", size) for size in "ntsmlx"]
 
 
 @pytest.mark.parametrize("alias,constructor,size", _MODEL_CASES)
@@ -551,12 +368,15 @@ def test_model_alias_selects_public_constructor(
     assert calls[0]["model_path"] is None
     assert calls[0]["task"] == "detect"
     assert calls[0]["device"] == "cpu"
-    assert ("drax_config" in calls[0]) == (alias == "yolo9-s-drax-b5")
     assert training[0]["pretrained"] is pretrained
     assert training[0]["resume"] is False
 
 
-@pytest.mark.parametrize("alias", [None, "yolox-z", "yolo9-drax-mobilenet-v3-large-x"])
+@pytest.mark.parametrize("alias", [
+    None, "yolox-z", "yolo9-t", "yolo9-s", "yolo9-m", "yolo9-c", "yolo9-s-drax-b5", "yolo9-drax-mobilenet-v3-large-s",
+    "yolox-drax-mobilenet-v3-large-m", "yolox-drax-csp-m", "yolox-drax-csp-fusion-m",
+    "yolox-drax-mobilenet-v3-large-m-pyramid-drax",
+])
 def test_invalid_libreyolo_alias_is_actionable(alias):
     from mlx.modes.object_detection.libreyolo.utils import resolve_model_spec
 
@@ -564,11 +384,11 @@ def test_invalid_libreyolo_alias_is_actionable(alias):
         resolve_model_spec(alias)
 
 
-def test_missing_variant_class_requests_provider_build(monkeypatch, tmp_path):
+def test_missing_constructor_requests_provider_build(monkeypatch, tmp_path):
     _install_fake_libreyolo(monkeypatch, LibreYOLO=lambda **kw: None)
-    with pytest.raises(MLXUserError, match="LibreYOLOXDraxMobileNetV3Large.*LibreYOLO build"):
+    with pytest.raises(MLXUserError, match="LibreYOLOX.*LibreYOLO build"):
         TrainLibreYOLOObjectDetection({
-            "model": "yolox-drax-mobilenet-v3-large-s", "dataset_path": "coco8",
+            "model": "yolox-s", "dataset_path": "coco8",
             "output_path": str(tmp_path),
         }).execute()
 
@@ -585,9 +405,9 @@ def test_installed_libreyolo_constructs_supported_alias(alias, constructor, size
     assert sum(parameter.numel() for parameter in model.model.parameters()) > 0
 
 
-@pytest.mark.parametrize("alias,constructor,size", _MODEL_CASES[4:-1])
+@pytest.mark.parametrize("alias,constructor,size", _MODEL_CASES)
 @pytest.mark.parametrize("resume", [False, True])
-def test_new_models_load_checkpoints_without_scratch_constructor(
+def test_supported_models_load_checkpoints_without_scratch_constructor(
     monkeypatch, tmp_path, alias, constructor, size, resume
 ):
     checkpoint = tmp_path / "checkpoint.pt"
@@ -621,7 +441,51 @@ def test_listing_constructor_failure_identifies_model(monkeypatch):
     def fail(**kwargs):
         raise RuntimeError("construction failed")
 
-    _install_fake_libreyolo(monkeypatch, LibreYOLO=lambda **kw: None, LibreYOLO9=fail)
-    with pytest.raises(MLXUserError, match="yolo9-t.*construction failed") as error:
+    _install_fake_libreyolo(monkeypatch, LibreYOLO=lambda **kw: None, LibreYOLOX=fail)
+    with pytest.raises(MLXUserError, match="yolox-n.*construction failed") as error:
         ListLibreYOLOModels().execute()
     assert isinstance(error.value.__cause__, RuntimeError)
+
+
+def test_optional_training_controls():
+    from mlx.modes.object_detection.requests import TrainObjectDetectionRequest
+
+    request = TrainObjectDetectionRequest(
+        workers=2, eval_interval=1, no_aug_epochs=15, patience=0, pretrained=False
+    )
+    command = TrainLibreYOLOObjectDetection(request)
+    kwargs = command._build_train_kwargs(
+        data="data.yaml",
+        project_dir="out",
+        run_name="test",
+        resume=False,
+        allow_pretrained=True,
+    )
+    assert {
+        k: kwargs[k] for k in ("workers", "eval_interval", "no_aug_epochs", "patience")
+    } == dict(workers=2, eval_interval=1, no_aug_epochs=15, patience=0)
+    assert kwargs["pretrained"] is False
+    with pytest.raises(MLXUserError):
+        TrainLibreYOLOObjectDetection({"workers": -1})._build_train_kwargs(
+            data="data.yaml",
+            project_dir="out",
+            run_name="test",
+            resume=False,
+            allow_pretrained=True,
+        )
+
+
+@pytest.mark.parametrize("family", ["yolo9", "yolo9_p2", "yolo9_e2e"])
+def test_retired_detector_checkpoint_rejected_by_provider_identity(monkeypatch, tmp_path, family):
+    from mlx.modes.object_detection.libreyolo.detector_loading import LoadLibreYOLODetector
+
+    checkpoint = tmp_path / "renamed.pt"
+    checkpoint.touch()
+    _install_fake_libreyolo(monkeypatch, LibreYOLO=lambda *args, **kwargs: SimpleNamespace(FAMILY=family))
+    with pytest.raises(MLXUserError, match="YOLO9.*YOLOX"):
+        LoadLibreYOLODetector(checkpoint).execute()
+    with pytest.raises(MLXUserError, match="YOLO9.*YOLOX"):
+        TrainLibreYOLOObjectDetection({
+            "model": "yolox-s", "model_path": str(checkpoint),
+            "dataset_path": "coco8", "output_path": str(tmp_path / "run"),
+        }).execute()

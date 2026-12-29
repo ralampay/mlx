@@ -10,6 +10,7 @@ from mlx.core.artifacts import sha256_file, write_json_atomic
 from mlx.core.exceptions import MLXUserError
 from .data import InspectTransferDataset, read_json, preserve_identity
 from .snapshots import SnapshotTransferModels
+from ..queue_lock import queue_lock
 from .scoring import ScoreTransferPredictions
 
 
@@ -21,15 +22,7 @@ class RunTransferStudy:
 
     def execute(self):
         self.output.mkdir(parents=True, exist_ok=True)
-        import fcntl
-
-        with (self.output / ".study.lock").open("a") as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError as exc:
-                raise MLXUserError(
-                    f"Another process owns this study: {self.output}"
-                ) from exc
+        with queue_lock(self.output / ".study.lock"):
             return self._execute()
 
     def _execute(self):
@@ -59,7 +52,7 @@ class RunTransferStudy:
             if calibration_path.exists()
             else self.evaluator.calibrate(
                 self.output / "models",
-                next(m for m in models if m["method"] == "drax-hybrid"),
+                max(models, key=lambda model: model["trainable_params"]),
                 calibration_path,
             )
         )
@@ -76,11 +69,7 @@ class RunTransferStudy:
             (m, d)
             for m in models
             for d in datasets
-            if not pilot
-            or (
-                m["method"] in {"frozen", "lora", "drax-hybrid"}
-                and m["seed"] in {None, 1}
-            )
+            if not pilot or m["seed"] is None or m["seed"] == self.spec["seeds"][0]
         ]
         random.Random(42).shuffle(pairs)
         records = []

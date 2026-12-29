@@ -8,9 +8,11 @@
 - [Generic Tracking by Detection](#generic-tracking-by-detection)
 - [Dataset Format](#dataset-format)
 - [Model Selection](#model-selection)
+  - [Moving from YOLO9 to YOLOX](#moving-from-yolo9-to-yolox)
 - [End-to-End Workflow](#end-to-end-workflow)
 - [Training](#training)
 - [Provider-neutral benchmarking](#provider-neutral-benchmarking)
+- [Frame skipping for video and camera inference](#frame-skipping-for-video-and-camera-inference)
 - [Webcam Inference](#webcam-inference)
 - [Video Inference](#video-inference)
 - [ONNX Conversion](#onnx-conversion)
@@ -31,24 +33,19 @@ Package: `mlx.modes.object_detection`
 
 Provider checkpoints must be loaded with the same provider. Research feature adapters are MLX-owned and have separate experiment and reconstruction contracts.
 
-Discover available components before starting a workload:
+## Overview
+
+Ultralytics is the default provider. Select LibreYOLO explicitly with
+`--provider libreyolo` throughout training, benchmarking, conversion and inference.
+To check the available model names without loading weights, run either command.
 
 ```bash
 python -m mlx --mode object-detection --provider ultralytics --action ls-models --names-only
+python -m mlx --mode object-detection --provider libreyolo --action ls-models --names-only
 ```
 
-See [Adapter ownership](adapter-ownership.md), [all module guides](../README.md), and the
-[canonical architecture](../../ARCHITECTURE.md) for related workflows and extension contracts.
-
-## Overview
-
-This mode provides provider-backed object-detection workflows. Ultralytics is the
-default provider and LibreYOLO is selected explicitly:
-
-```bash
-python -m mlx --mode object-detection --provider ultralytics
-python -m mlx --mode object-detection --provider libreyolo
-```
+See [model selection](#model-selection), [moving from YOLO9 to YOLOX](#moving-from-yolo9-to-yolox),
+[adapter ownership](adapter-ownership.md) and the [architecture guide](../../ARCHITECTURE.md).
 
 The repository-level `requirements.txt` installs both providers. Create and activate
 the virtual environment by following the main [installation guide](../../README.md#installation),
@@ -85,16 +82,11 @@ The neutral source is split by responsibility:
 - `ultralytics/`: Ultralytics training, conversion, model resolution, and decoding.
 - `tracking/`: detector-neutral online tracking types, protocol, and per-frame command.
 
-The [YOLOX-L adapter experiment guide](./yolox_adapters.md) covers the
-foundation checkpoint, deterministic DAWN split, adapter conditions, targeted
-post-training slice analysis, and runnable research commands. The package boundaries are
-described in
-[ARCHITECTURE.md](../../ARCHITECTURE.md).
+For CPU-only YOLOX and LibreYOLO26 foundation checks, see
+[Verify DRAX injection without training](drax-residual-fusion.md#verify-injection-without-training).
 
-The [zero-shot dataset guide](./zero_shot_datasets.md) documents the prepared ACDC
-and MRTMD evaluation sets, provenance, class composition, mapping policies, and
-limitations. It includes [BibTeX references](./zero_shot_datasets.bib) and a
-[LaTeX methods section with tables](./zero_shot_datasets.tex) for paper preparation.
+See [adapter training and transfer](yolox_adapters.md), [zero-shot dataset inputs](zero_shot_datasets.md),
+[zero-shot evaluation](zero-shot-adapters.md) and [architecture comparisons](architecture-suite.md).
 
 ## AWS SageMaker Managed Spot Training
 
@@ -102,15 +94,18 @@ AWS training is asynchronous and uses Managed Spot by default. The dataset ZIP a
 bucket/prefix must already exist in the same region. MLX does not create or delete user S3
 buckets. The complete [AWS setup and operations guide](./aws-sagemaker-training.md) documents
 local profiles, least-privilege caller and execution-role policies, S3 preparation, VPC/KMS
-options, lifecycle commands, recovery, and troubleshooting. Start with
-[the example configuration](./aws-training.example.yaml):
+options, lifecycle commands, recovery, and troubleshooting.
+
+Copy [the example configuration](./aws-training.example.yaml) to `./aws-training.yaml`
+and replace the example S3 locations and profile. For LibreYOLO, follow the
+[SageMaker model selection instructions](aws-sagemaker-training.md#model-selection)
+before submitting the job.
 
 ```bash
 python -m pip install ".[aws,object-detection]"
 
 python -m mlx --mode object-detection --action train \
-    --platform aws --config ./docs/object_detection/aws-training.example.yaml \
-    --profile mlx-training
+    --platform aws --config ./aws-training.yaml
 ```
 
 The first submission creates or reuses a SageMaker execution role and ECR repository, then builds
@@ -220,7 +215,7 @@ safe extraction, provenance, SageMaker behavior, and troubleshooting.
 
 For this repository, `coco8` is the best default example dataset. It is small, is
 available through both providers, and is fast enough for smoke-testing `yolo26`,
-both DraxNet YOLO26 variants, and `yolo9-t`.
+both DraxNet YOLO26 variants, and `yolox-t`.
 
 If you want a slightly less trivial quick-start dataset, use `coco128`. For real training, point `--dataset` to your own YOLO-format dataset root.
 
@@ -305,77 +300,12 @@ The two explicit DraxNet aliases select fixed-average and SKNet-style adaptive f
 respectively. The legacy `draxnet-yolo26` alias remains supported and maps to
 `draxnet-ave-yolo26`.
 
-With `--provider libreyolo`, first-class training and listing use these aliases:
+With `--provider libreyolo`, choose one of the six YOLOX aliases below for
+`--model`. The same names apply to local training and SageMaker training.
 
-- `yolo9-t`
-- `yolo9-s`
-- `yolo9-m`
-- `yolo9-c`
-- `yolo9-s-drax-b5`
-- `yolox-{n,t,s,m,l,x}`
-- `yolo9-drax-mobilenet-v3-large-{t,s,m,c}`
-- `yolox-drax-mobilenet-v3-large-{n,t,s,m,l,x}`
-- `yolox-drax-mobilenet-v3-large-l-{refine-p3p4,spp-p5,balanced-drax}`
-- `yolox-drax-mobilenet-v3-large-m-pyramid-drax`
-- `yolox-drax-csp-m`
-- `yolox-drax-csp-fusion-m`
-
-Braces denote supported explicit size suffixes, for example `yolox-n` or
-`yolo9-drax-mobilenet-v3-large-s`. Listing reports all 27 individual aliases.
-The MobileNet variants use LibreYOLO's `LibreYOLO9DraxMobileNetV3Large` and
-`LibreYOLOXDraxMobileNetV3Large` classes. Their fixed Drax MobileNetV3 Large backbone
-retains the selected detector's neck/head. With `--pretrained`, training initializes
-only the MobileNet ImageNet V2 features; Drax, projections, neck, and head start fresh.
-Without it, training starts from scratch. Loading or resuming a detector checkpoint
-preserves its weights. Listing constructs models on CPU without downloading weights.
-The `pyramid-drax` candidate combines lightweight P3/P4 refinement, pooled P5 context,
-and stabilized Drax residual scaling at YOLOX-M neck/head scale. Its parameter budget
-is intentionally below vanilla YOLOX-M; matching YOLOX-L accuracy remains an empirical
-training target rather than a guaranteed property of the architecture.
-
-Use the ordinary training and benchmark commands with explicit settings to evaluate
-`yolox-drax-csp-fusion-m`. The fixed paired-study coordinator has been removed.
-
-Incremental adapter-only fine-tuning requires a LibreYOLO version whose training signature or
-trainer configuration explicitly supports the incremental-adapter controls. MLX rejects unsupported
-versions before training; accepting arbitrary keyword arguments alone is insufficient. With a
-compatible provider, it is available for an existing
-`yolox-drax-mobilenet-v3-large` foundation checkpoint. The checkpoint and new
-dataset must use exactly the same class definitions and indices:
-
-```bash
-python -m mlx --mode object_detection --provider libreyolo --action fine-tune \
-    --model yolox-drax-mobilenet-v3-large-s \
-    --model-path ./foundation.pt --dataset ./D1 \
-    --incremental-adapter --incremental-adapter-train-only \
-    --incremental-adapter-type conv_bottleneck \
-    --output ./runs/model-b
-```
-
-Omitting both adapter options performs ordinary full-model fine-tuning. With
-both options enabled, LibreYOLO freezes the foundation detector, including its
-BatchNorm statistics and detection head, and trains only
-`incremental_adapters.*` parameters.
-The type defaults to the checkpoint's recorded adapter type, or
-`conv_bottleneck` when attaching adapters to a legacy foundation checkpoint.
-
-```bash
-python -m mlx --mode object_detection --provider libreyolo --action train \
-    --model yolox-s --dataset ./dataset --output ./runs/yolox-s
-python -m mlx --mode object_detection --provider libreyolo --action train \
-    --model yolo9-drax-mobilenet-v3-large-s --pretrained \
-    --dataset ./dataset --output ./runs/yolo9-mobile
-python -m mlx --mode object_detection --provider libreyolo --action train \
-    --model yolox-drax-mobilenet-v3-large-s --pretrained \
-    --dataset ./dataset --output ./runs/yolox-mobile
-```
-
-LibreYOLO inference and conversion load the local artifact supplied through
-`--model-path`. Other axis-aligned detection checkpoints understood by the fork may
-work through this passthrough path, but only the configurations above are part of
-MLX's tested training and listing surface. `yolo9-s-drax-b5` matches LibreYOLO's first
-supported Drax experiment: size S, Drax at B5, attention and efficient mode enabled,
-average fusion, and zero drop path.
+| Size | Nano | Tiny | Small | Medium | Large | Extra large |
+| --- | --- | --- | --- | --- | --- | --- |
+| Alias | `yolox-n` | `yolox-t` | `yolox-s` | `yolox-m` | `yolox-l` | `yolox-x` |
 
 List the canonical project models and their total parameter counts:
 
@@ -384,12 +314,28 @@ python -m mlx --mode object-detection --action ls-models
 python -m mlx --mode object-detection --provider libreyolo --action ls-models
 ```
 
-This action constructs `yolo26`, `draxnet-ave-yolo26`, and `draxnet-sknet-yolo26`
-from their architecture YAML files without loading pretrained weights.
+Without `--names-only`, MLX constructs each model to count parameters.
+Ultralytics uses the packaged architecture YAML files. LibreYOLO constructs
+the six YOLOX sizes on CPU.
 
 If a DraxNet model YAML is missing, update the Ultralytics dependency from the
 `ralampay/ultralytics` fork. Installed distributions of the fork include both DraxNet `.yaml`
 files under `ultralytics/cfg/models/ext/`.
+
+### Moving from YOLO9 to YOLOX
+
+MLX no longer accepts YOLO9 training aliases. It also rejects checkpoints that
+LibreYOLO identifies as YOLO9, including P2 and E2E variants. This check applies
+to resume, fine-tuning, inference, tracking, benchmarking and ONNX conversion.
+Renaming a file or changing `--model` cannot convert the weights.
+
+1. Choose a YOLOX size for a new run. The [training example](#libreyolo-yolox)
+   uses `yolox-t`. There is no automatic size mapping from YOLO9.
+2. Use a fresh `--output` directory to avoid automatic recovery of a previous
+   checkpoint. For scratch training, omit `--model-path`. For fine-tuning,
+   supply a compatible YOLOX `.pt` checkpoint.
+3. Point downstream commands at the new checkpoint and keep `--provider libreyolo`.
+   For cloud jobs, see [SageMaker model selection](aws-sagemaker-training.md#model-selection).
 
 ## End-to-End Workflow
 
@@ -400,7 +346,7 @@ The typical object-detection deployment path in this repository is:
 3. Run camera or video inference from the exported `.onnx` model through ONNX Runtime.
 
 The same action sequence works with LibreYOLO by adding `--provider libreyolo` to
-every command and using `--model yolo9-t` for training. Provider artifacts are not
+every command and using `--model yolox-t` for training. Provider artifacts are not
 interchangeable, so the provider flag must remain consistent across the workflow.
 
 Concrete example:
@@ -475,7 +421,7 @@ Important notes for this workflow:
 
 ## Training
 
-### LibreYOLO YOLOv9
+### LibreYOLO YOLOX
 
 ```bash
 python -m mlx \
@@ -483,21 +429,16 @@ python -m mlx \
     --provider libreyolo \
     --action train \
     --dataset coco8 \
-    --model yolo9-t \
+    --model yolox-t \
     --epochs 10 \
     --batch-size 8 \
     --device cuda:0 \
-    --output ./runs/libreyolo-yolo9
+    --output ./runs/libreyolo-yolox
 ```
 
-For LibreYOLO, `--model-path` is an optional local warm-start/resume checkpoint and
-`--pretrained` requests the matching published initialization from the fork.
-`--loss-clip` is not supported for LibreYOLO YOLOv9 and fails with a user-facing
-message instead of being ignored.
-
-Use `--model yolo9-s-drax-b5` to train the Drax-enabled configuration documented by
-the fork. MLX passes the same Drax configuration used by `ls-models`, so the listed
-parameter count represents the architecture selected for scratch training.
+The default run name is `mlx-libreyolo`. With the output directory above, look
+for checkpoints in `./runs/libreyolo-yolox/mlx-libreyolo/weights/`. MLX can resume
+a compatible run in the same directory. LibreYOLO training rejects `--loss-clip`.
 
 ### Fine-tuning from a checkpoint
 
@@ -508,23 +449,17 @@ python -m mlx \
     --mode object-detection \
     --provider libreyolo \
     --action fine-tune \
-    --dataset ~/Desktop/mot17-object-detection \
-    --model yolo9-s-drax-b5 \
-    --model-path ./tmp/yolo9-s-drax-b5-best.pt \
+    --dataset ./dataset \
+    --model yolox-s \
+    --model-path ./tmp/yolox-s-best.pt \
     --epochs 100 \
     --batch-size 16 \
     --device cuda:0 \
-    --output ./runs/mot17-fine-tune
+    --output ./runs/yolox-s-fine-tune
 ```
 
-The checkpoint and dataset must use compatible class indices. For the documented six-class
-checkpoint, MOT17's `person` labels remain class `0` and `data.yaml` retains the complete order:
-`person`, `bicycle`, `motorcycle`, `car`, `bus`, `truck`. Because this MOT17 export supervises
-only people, fine-tuning can reduce performance on the other five classes when they are absent or
-unlabelled. Combining representative data for all retained classes is safer when preserving
-their accuracy is required. This export also has no separate validation directory, so its
-training-ready YAML uses `test/images` for both `val` and `test`; reported validation and test
-metrics are therefore not independent.
+Check that the dataset class names and indices match the checkpoint. Keep
+validation and test images separate if you need an independent test score.
 
 ### Ultralytics
 
@@ -598,7 +533,7 @@ Use the same command and output schema for an Ultralytics or LibreYOLO checkpoin
 ```bash
 python -m mlx --mode object-detection --action benchmark \
     --provider libreyolo \
-    --model-path ./runs/libreyolo/weights/best.pt \
+    --model-path ./runs/libreyolo-yolox/mlx-libreyolo/weights/best.pt \
     --dataset ./dataset \
     --split test \
     --batch-size 16 \
@@ -637,6 +572,28 @@ confidence threshold of `0.001`, NMS IoU `0.6`, and 300 maximum detections by de
 `--validation-confidence`, `--validation-iou`, and `--validation-max-detections` options override
 those settings. For publishable comparisons, keep the dataset split, image size, thresholds,
 maximum detections, and evaluator backend consistent across models.
+
+## Frame skipping for video and camera inference
+
+Both LibreYOLO and Ultralytics use the same `--frame-skip` option for
+`infer-video` and `infer-camera`.
+
+| Option | Behavior |
+| --- | --- |
+| `--frame-skip auto` | Follow the file's playback clock or use the latest camera frame. Default with a display. |
+| `--frame-skip 0` | Process every frame at the detector's speed. Default with `--format json`. |
+| `--frame-skip 2` | Process the first frame and every third frame thereafter. Any nonnegative integer sets the number to skip between predictions. |
+
+Automatic file playback uses the source FPS. If that information is unavailable
+or invalid, MLX processes every frame. For cameras, a background reader replaces
+older pending frames while inference runs. Only analyzed frames are displayed.
+For example, a detector running at 5 FPS on a 30 FPS recording can keep up with
+the timeline by skipping roughly five frames per prediction. Brief events can
+be missed. Use `--frame-skip 0` when every frame matters.
+
+The FPS display counts predictions per elapsed second. The skipped count
+includes frames MLX discarded or replaced. JSON results include `frames_skipped`
+alongside `frames_processed` and `average_fps`.
 
 ## Webcam Inference
 
@@ -706,7 +663,7 @@ python -m mlx \
     --mode object-detection \
     --provider libreyolo \
     --action convert \
-    --model-path ./runs/libreyolo-yolo9/mlx-libreyolo/weights/best.pt \
+    --model-path ./runs/libreyolo-yolox/mlx-libreyolo/weights/best.pt \
     --output ./exports/libreyolo
 ```
 

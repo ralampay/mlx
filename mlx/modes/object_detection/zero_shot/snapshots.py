@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import shutil
 
-from mlx.core.artifacts import sha256_file, write_json_atomic
+from mlx.core.artifacts import sha256_file
 from mlx.core.exceptions import MLXUserError
 from .data import read_json, preserve_identity
 
@@ -62,13 +62,6 @@ class SnapshotTransferModels:
                         )
                     if config["method"] != method or config["seed"] != seed:
                         raise MLXUserError(f"Source run identity mismatch: {directory}")
-                    if (
-                        method == "drax-hybrid"
-                        and len(config.get("injected_modules", [])) != 26
-                    ):
-                        raise MLXUserError(
-                            "This study requires the revised 26-convolution hybrid"
-                        )
                     identifier = f"{method}/seed-{seed}"
                     dense = method in {"head-only", "full-finetune"}
                     original = (

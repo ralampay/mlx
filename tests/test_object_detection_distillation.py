@@ -1,7 +1,3 @@
-from pathlib import Path
-import json
-import os
-import subprocess
 import sys
 from types import SimpleNamespace
 
@@ -82,7 +78,7 @@ def test_training_forwarding(monkeypatch, teacher, tmp_path, loss, warm_start):
     data = tmp_path / 'dataset'
     data.mkdir()
     (data / 'data.yaml').write_text('names: [person]\n')
-    config = {'provider': 'libreyolo', 'model': 'yolox-drax-mobilenet-v3-large-l',
+    config = {'provider': 'libreyolo', 'model': 'yolox-l',
               'dataset_path': str(data), 'output_path': str(tmp_path / 'runs'),
               'distiller': str(teacher), 'distill_loss': loss, 'pretrained': False}
     if warm_start:
@@ -93,60 +89,6 @@ def test_training_forwarding(monkeypatch, teacher, tmp_path, loss, warm_start):
     assert calls[0]['dis'] == (1 if loss == 'cwd' else 2e-5)
     assert calls[0]['resume'] is False
     assert ('pretrained' in calls[0]) is not warm_start
-
-
-def test_script_modes_and_failure_status(teacher, tmp_path):
-    root = Path(__file__).resolve().parents[1]
-    capture = tmp_path / 'args.json'
-    fake = tmp_path / 'fake python'
-    fake.write_text('#!/usr/bin/env python3\nimport json,os,sys\nopen(os.environ["CAPTURE"],"w").write(json.dumps(sys.argv[1:]))\nsys.exit(int(os.environ.get("FAKE_EXIT",0)))\n')
-    fake.chmod(0o755)
-    out = tmp_path / 'output with spaces'
-    env = {**os.environ, 'PYTHON': str(fake), 'CAPTURE': str(capture),
-           'TEACHER_CHECKPOINT': str(teacher), 'OUTPUT_DIR': str(out)}
-    def run(mode, *options, **overrides):
-        return subprocess.run(['bash', str(root / 'train-foundational-drax-distillation-local.sh'), mode, *options],
-                              env={**env, **overrides}, cwd=tmp_path, capture_output=True, text=True)
-    assert run('scratch').returncode == 0
-    args = json.loads(capture.read_text())
-    assert '--no-pretrained' in args and '--model-path' not in args
-    assert args[args.index('--output') + 1] == str(out)
-    assert run('scratch', FAKE_EXIT='7').returncode == 7
-    assert run('fine-tune').returncode == 2
-    assert run('fine-tune', STUDENT_CHECKPOINT=str(teacher)).returncode == 0
-    assert '--model-path' in json.loads(capture.read_text())
-    checkpoint = out / 'foundational-urban-drax-cwd' / 'weights' / 'last.pt'
-    checkpoint.parent.mkdir(parents=True)
-    checkpoint.touch()
-    assert run('scratch').returncode == 2
-    assert run('resume').returncode == 0
-    assert run('scratch', '--help', TEACHER_CHECKPOINT='/missing.pt').returncode == 0
-    assert run('scratch', '--model').returncode == 2
-    assert run('scratch', '--unknown').returncode == 2
-    local = tmp_path / 'custom data'
-    local.mkdir()
-    assert run('scratch', '--model', 'yolox-s', '--teacher', 'teacher.pt',
-               '--dataset', 'custom data', '--output', 'custom output',
-               '--distill-loss', 'mgd', '--distill-mask-ratio', '0.3',
-               '--epochs', '3', '--batch-size', '2', '--height', '320', '--width', '512',
-               '--device', 'cpu', '--no-amp', '--no-validate-after-training', EPOCHS='99').returncode == 0
-    custom = json.loads(capture.read_text())
-    for option, value in [('--model', 'yolox-s'), ('--dataset', 'custom data'),
-                          ('--output', 'custom output'), ('--epochs', '3'),
-                          ('--height', '320'), ('--width', '512'), ('--distill-mask-ratio', '0.3')]:
-        assert custom[custom.index(option) + 1] == value
-    assert '--dataset-s3-uri' not in custom and '--distill-temperature' not in custom
-    assert '--distill-weight' not in custom  # Keep MGD's provider default, not CWD's weight.
-    assert '--no-amp' in custom and '--no-validate-after-training' in custom
-    assert (tmp_path / 'custom output' / 'training.log').exists()
-    assert run('scratch', '--output', 's3 output', '--dataset-s3-uri', 's3://other/data.zip',
-               STUDENT_MODEL='yolo9-s').returncode == 0
-    custom = json.loads(capture.read_text())
-    assert custom[custom.index('--model') + 1] == 'yolo9-s'
-    assert custom[custom.index('--dataset-s3-uri') + 1] == 's3://other/data.zip'
-    assert run('scratch', '--output', 'unused', '--dataset', 'custom data',
-               '--dataset-s3-uri', 's3://other/data.zip').returncode == 2
-    assert run('scratch', '--output', 'unused', '--student-checkpoint', str(teacher)).returncode == 2
 
 
 def test_cli_default_action_and_user_error(monkeypatch, teacher):

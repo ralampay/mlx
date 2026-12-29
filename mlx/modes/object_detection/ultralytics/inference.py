@@ -6,6 +6,7 @@ from mlx.modes.object_detection.commands import (
     CreateObjectDetector,
     RunObjectDetectionStream,
 )
+from mlx.modes.object_detection.frame_selection import resolve_frame_skip
 from mlx.modes.object_detection.presentation import (
     RichWorkflowReporter,
     annotate_detections,
@@ -26,11 +27,14 @@ class StreamInferenceRunner:
 
     def execute(self):
         request = StreamObjectDetectionRequest.from_config(self.config)
+        skip = resolve_frame_skip(request.frame_skip, headless=False)
         detector = CreateObjectDetector(
             ObjectDetectionRequest.from_config(self.config)
         ).execute()
         return RunObjectDetectionStream(
             detector=detector,
+            frame_skip=skip,
+            source_kind=request.source,
             frame_source=OpenCVFrameSource(
                 source=request.source,
                 camera_index=request.camera_index,
@@ -38,7 +42,7 @@ class StreamInferenceRunner:
             ),
             frame_sink=OpenCVFrameSink(
                 title=f"MLX Object Detection ({request.source.title()})",
-                delay_ms=1 if request.source == "camera" else 10,
+                delay_ms=1 if request.source == "camera" or skip == "auto" else 10,
             ),
             renderer=annotate_detections,
             reporter=RichWorkflowReporter(),

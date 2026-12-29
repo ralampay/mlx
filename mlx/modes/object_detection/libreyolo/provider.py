@@ -16,6 +16,11 @@ class LibreYOLOProvider:
     def __init__(self, *, registry=None):
         self.registry = registry
 
+    def validate_training_model(self, model: str) -> None:
+        from .utils import resolve_model_spec
+
+        resolve_model_spec(model)
+
     def model_names(self):
         from mlx.modes.object_detection.libreyolo.utils import CANONICAL_MODEL_NAMES
         return CANONICAL_MODEL_NAMES

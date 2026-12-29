@@ -643,6 +643,12 @@ need. `object-detection-ultralytics` installs the Ralampay Ultralytics fork,
 `release` branch with its ONNX dependencies, and `object-detection` installs both. Provider packages must stay lazy so these
 extras remain independent.
 
+The repository's `update.sh` updates Git dependencies in one pip resolution using
+the active Python environment. When Numba is installed, its exact installed version
+is included so pip respects its NumPy and llvmlite requirements, including repairing
+an incompatible NumPy installation. The script finishes with `pip check` and returns
+a failure if installed dependency conflicts remain.
+
 The Ultralytics provider lists `yolo26`, `draxnet-ave-yolo26`, and
 `draxnet-sknet-yolo26` as canonical architectures. The compatibility alias
 `draxnet-yolo26` resolves to the fixed-average DraxNet variant. Built-in model aliases resolve to
@@ -651,7 +657,9 @@ definitions; explicit filesystem paths remain supported for custom architectures
 
 LibreYOLO training and listing share an immutable model specification inventory and a lazy
 provider-local `model_factory.build_scratch_model` construction boundary. The inventory selects
-the public `LibreYOLOX` constructor for `yolox-{n,t,s,m,l,x}`.
+the public `LibreYOLOX` constructor for `yolox-{n,t,s,m,l,x}` and
+`LibreYOLO26` with size `n` for `libreyolo26-n`. Both use the existing provider
+training command; model implementations remain provider-owned.
 Extend the inventory when adding supported scratch models.
 The factory raises `MLXUserError` when a required constructor is unavailable.
 AWS train, fine-tune and resume configuration calls the optional provider

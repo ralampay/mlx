@@ -332,13 +332,16 @@ def test_libreyolo_listing_builds_canonical_configurations(monkeypatch) -> None:
         LibreYOLOX=FakeYOLOX,
     )
 
+    sys.modules["libreyolo"].LibreYOLO26 = FakeYOLOX
     summaries = ListLibreYOLOModels().execute()
     assert summaries == [ModelParameterSummary(alias, 8) for alias, _, _ in _MODEL_CASES]
     assert [call["size"] for call in calls] == [size for _, _, size in _MODEL_CASES]
     assert all(call["device"] == "cpu" and call["model_path"] is None for call in calls)
 
 
-_MODEL_CASES = [(f"yolox-{size}", "LibreYOLOX", size) for size in "ntsmlx"]
+_MODEL_CASES = [(f"yolox-{size}", "LibreYOLOX", size) for size in "ntsmlx"] + [
+    ("libreyolo26-n", "LibreYOLO26", "n"),
+]
 
 
 @pytest.mark.parametrize("alias,constructor,size", _MODEL_CASES)
@@ -384,11 +387,14 @@ def test_invalid_libreyolo_alias_is_actionable(alias):
         resolve_model_spec(alias)
 
 
-def test_missing_constructor_requests_provider_build(monkeypatch, tmp_path):
+@pytest.mark.parametrize("alias,constructor", [
+    ("yolox-s", "LibreYOLOX"), ("libreyolo26-n", "LibreYOLO26"),
+])
+def test_missing_constructor_requests_provider_build(monkeypatch, tmp_path, alias, constructor):
     _install_fake_libreyolo(monkeypatch, LibreYOLO=lambda **kw: None)
-    with pytest.raises(MLXUserError, match="LibreYOLOX.*LibreYOLO build"):
+    with pytest.raises(MLXUserError, match=f"{constructor}.*LibreYOLO build"):
         TrainLibreYOLOObjectDetection({
-            "model": "yolox-s", "dataset_path": "coco8",
+            "model": alias, "dataset_path": "coco8",
             "output_path": str(tmp_path),
         }).execute()
 

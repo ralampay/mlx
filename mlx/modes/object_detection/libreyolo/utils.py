@@ -15,7 +15,8 @@ class LibreYOLOModelSpec:
 
 
 MODEL_SPECS = MappingProxyType({
-    f"yolox-{size}": LibreYOLOModelSpec(size=size) for size in "ntsmlx"
+    **{f"yolox-{size}": LibreYOLOModelSpec(size=size) for size in "ntsmlx"},
+    "libreyolo26-n": LibreYOLOModelSpec(size="n", constructor_name="LibreYOLO26"),
 })
 CANONICAL_MODEL_NAMES = tuple(MODEL_SPECS)
 DATASET_ALIASES = {

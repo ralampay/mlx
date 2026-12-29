@@ -300,7 +300,7 @@ The two explicit DraxNet aliases select fixed-average and SKNet-style adaptive f
 respectively. The legacy `draxnet-yolo26` alias remains supported and maps to
 `draxnet-ave-yolo26`.
 
-With `--provider libreyolo`, choose one of the six YOLOX aliases below for
+With `--provider libreyolo`, choose `libreyolo26-n` (LibreYOLO26 nano) or one of the six YOLOX aliases below for
 `--model`. The same names apply to local training and SageMaker training.
 
 | Size | Nano | Tiny | Small | Medium | Large | Extra large |
@@ -316,7 +316,9 @@ python -m mlx --mode object-detection --provider libreyolo --action ls-models
 
 Without `--names-only`, MLX constructs each model to count parameters.
 Ultralytics uses the packaged architecture YAML files. LibreYOLO constructs
-the six YOLOX sizes on CPU.
+the six YOLOX sizes and LibreYOLO26 nano on CPU. LibreYOLO26 requires a provider
+installation exporting `LibreYOLO26`; older installations report an actionable
+error when that constructor is needed.
 
 If a DraxNet model YAML is missing, update the Ultralytics dependency from the
 `ralampay/ultralytics` fork. Installed distributions of the fork include both DraxNet `.yaml`

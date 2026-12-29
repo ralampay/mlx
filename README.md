@@ -246,7 +246,8 @@ Ultralytics aliases include `yolo26`, `yolov26`, `draxnet-ave-yolo26`, and
 variant.
 
 LibreYOLO supports six YOLOX training aliases — `yolox-n`, `yolox-t`, `yolox-s`,
-`yolox-m`, `yolox-l` and `yolox-x`. **YOLO9 support has ended.** To replace a
+`yolox-m`, `yolox-l` and `yolox-x` — plus `libreyolo26-n` for LibreYOLO26 nano
+(requires a provider installation exporting `LibreYOLO26`). **YOLO9 support has ended.** To replace a
 YOLO9 run, choose a YOLOX size and start in a fresh output directory. See
 [Moving from YOLO9 to YOLOX](docs/object_detection/README.md#moving-from-yolo9-to-yolox).
 

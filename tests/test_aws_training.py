@@ -887,7 +887,9 @@ def test_entrypoint_rejects_zip_traversal(tmp_path: Path) -> None:
         command._extract_dataset()
 
 
-@pytest.mark.parametrize("provider,model", [("ultralytics", "yolo26")] + [
+@pytest.mark.parametrize("provider,model", [
+    ("ultralytics", "yolo26"), ("libreyolo", "libreyolo26-n"),
+] + [
     ("libreyolo", f"yolox-{size}") for size in "ntsmlx"
 ])
 def test_submit_payload_uses_spot_and_shared_run_prefix(provider, model) -> None:

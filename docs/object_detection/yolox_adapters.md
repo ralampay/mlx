@@ -19,6 +19,10 @@ python -m mlx --mode object-detection --action adapter-verify \
   --model yolox-l --checkpoint /path/to/foundation.pt
 ```
 
+To verify injection on YOLOX or LibreYOLO26 without training, see the
+[DRAX residual fusion guide](drax-residual-fusion.md#verify-injection-without-training).
+The training workflows below are YOLOX-specific.
+
 The dataset-specific DAWN converter remains available:
 
 ```bash

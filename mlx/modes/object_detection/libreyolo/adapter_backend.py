@@ -5,16 +5,22 @@ from __future__ import annotations
 import hashlib
 import json
 import platform
+from pickle import UnpicklingError
 from pathlib import Path
 import subprocess
 
 import torch
-from torch import nn
 
 from mlx.core.exceptions import MLXUserError
 
+from .adapter_families import YOLOX, resolve_adapter_family
+from .adapter_families.yolox import (
+    _AdapterYOLOXTrainerMixin as _AdapterYOLOXTrainerMixin,
+    build_experimental_yolox as build_experimental_yolox,
+)
 
-MODEL_SIZES = {f"yolox-{size}": size for size in "ntsmlx"}
+# Historical YOLOX-only allowlist used by standalone adapter restoration.
+MODEL_SIZES = {f"yolox-{size}": size for size in YOLOX.sizes}
 
 
 def require_experiment_device(requested: str) -> torch.device:
@@ -127,25 +133,29 @@ class VerifyFoundationCheckpoint:
         self.checkpoint_path = Path(checkpoint_path)
 
     def execute(self):
-        from libreyolo.models.yolox.nn import LibreYOLOXModel
-        from libreyolo.utils.serialization import load_untrusted_torch_file, validate_checkpoint_metadata
+        family = resolve_adapter_family(self.model_name)
 
         path = self.checkpoint_path
         if not path.is_file():
             raise MLXUserError(f"Foundation checkpoint not found: {path}")
         try:
+            from libreyolo.utils.serialization import load_untrusted_torch_file, validate_checkpoint_metadata
+
             checkpoint = load_untrusted_torch_file(str(path), map_location="cpu")
-            validate_checkpoint_metadata(checkpoint)
-        except (OSError, ValueError, RuntimeError, TypeError) as exc:
-            raise MLXUserError(f"Cannot read YOLOX foundation checkpoint {path}: {exc}. "
+            # Legacy YOLOX foundations may predate the complete metadata schema.
+            validate_checkpoint_metadata(checkpoint, strict=not family.allow_legacy_metadata)
+            if not isinstance(checkpoint, dict) or not {"model", "nc", "names", "imgsz"} <= checkpoint.keys():
+                raise ValueError("Expected a LibreYOLO checkpoint mapping")
+        except (OSError, ValueError, RuntimeError, TypeError, ImportError, UnpicklingError, EOFError) as exc:
+            raise MLXUserError(f"Cannot read {self.model_name} foundation checkpoint {path}: {exc}. "
                                "Inspect the file and its LibreYOLO metadata.") from exc
-        size = MODEL_SIZES[self.model_name]
-        if checkpoint.get("model_family") != "yolox" or checkpoint.get("size") != size or checkpoint.get("task") != "detect":
+        size = self.model_name.removeprefix(f"{family.name}-")
+        if checkpoint.get("model_family") != family.name or checkpoint.get("size") != size or checkpoint.get("task") != "detect":
             raise MLXUserError(f"Checkpoint metadata must identify {self.model_name} detection")
-        model = LibreYOLOXModel(config=size, nb_classes=checkpoint["nc"])
         try:
+            model = family.build_model(size, checkpoint["nc"])
             result = model.load_state_dict(checkpoint["model"], strict=True)
-        except RuntimeError as exc:
+        except (ImportError, KeyError, ValueError, RuntimeError, TypeError) as exc:
             raise MLXUserError(f"Foundation checkpoint is incompatible with standard {self.model_name}: {exc}") from exc
         info = {
             "checkpoint": str(path),
@@ -202,7 +212,7 @@ class CalibrateAdapterBatchSize:
     def execute(self) -> dict:
         if self.device.type != "cuda":
             raise MLXUserError("Batch-size calibration for this study requires --device cuda")
-        from mlx.modes.object_detection.libreyolo.adapter_targets import yolox_targets
+        family = resolve_adapter_family(self.model_name, experiment=True)
         from mlx.modes.object_detection.feature_adapters import inject_adapters
         from libreyolo.training.autobatch import autobatch
 
@@ -216,7 +226,7 @@ class CalibrateAdapterBatchSize:
             ).execute()
             if profile != "full-finetune":
                 inject_adapters(
-                    model, profile, yolox_targets(model, self.target, profile, registry=self.registry),
+                    model, profile, family.select_targets(model, self.target, profile, registry=self.registry),
                     reduction=self.reduction, rank=self.rank, alpha=self.alpha, registry=self.registry,
                 )
             model.to(self.device)
@@ -256,56 +266,3 @@ class CalibrateAdapterBatchSize:
         path.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
         torch.cuda.empty_cache()
         return result
-
-
-class _AdapterYOLOXTrainerMixin:
-    """Keep frozen BN statistics and trainable counts fixed during setup."""
-
-    def _train_epoch(self, epoch):
-        if not getattr(self.wrapper_model, "_adapter_measure_epochs", False):
-            return super()._train_epoch(epoch)
-        import time
-        gpu = self.device.type == "cuda"
-        if gpu:
-            torch.cuda.synchronize(self.device)
-            torch.cuda.reset_peak_memory_stats(self.device)
-        started = time.perf_counter()
-        result = super()._train_epoch(epoch)
-        if gpu:
-            torch.cuda.synchronize(self.device)
-        self.wrapper_model._adapter_epoch_cuda.append({
-            "epoch": epoch + 1,
-            "epoch_seconds": time.perf_counter() - started,
-            "peak_cuda_memory_mb": torch.cuda.max_memory_allocated(self.device) / 2**20 if gpu else None,
-            "peak_cuda_reserved_mb": torch.cuda.max_memory_reserved(self.device) / 2**20 if gpu else None,
-        })
-        return result
-
-    def _apply_freeze_config(self):
-        super()._apply_freeze_config()
-        expected = getattr(self.wrapper_model, "_adapter_expected_trainable", None)
-        actual = sum(p.numel() for p in self.model.parameters() if p.requires_grad)
-        if expected is not None and actual != expected:
-            raise MLXUserError(f"Adapter trainable parameter count changed during trainer setup: "
-                               f"expected {expected}, found {actual}. Check checkpoint loading and freeze settings.")
-        self._frozen_bn_modules = tuple(module for module in self.model.modules()
-            if isinstance(module, nn.modules.batchnorm._BatchNorm)
-            and all(not p.requires_grad for p in module.parameters()))
-
-
-def build_experimental_yolox(raw, info, device):
-    from libreyolo.models.yolox.model import LibreYOLOX
-    from libreyolo.models.yolox.trainer import YOLOXTrainer
-
-    class AdapterYOLOXTrainer(_AdapterYOLOXTrainerMixin, YOLOXTrainer):
-        pass
-
-    class ExperimentalYOLOX(LibreYOLOX):
-        def _trainer_class(self):
-            return AdapterYOLOXTrainer
-
-    wrapper = ExperimentalYOLOX(model_path=None, size=info["size"], nb_classes=info["nc"], device=device)
-    wrapper.model = raw.to(wrapper.device)
-    wrapper.names = {int(key): value for key, value in info["classes"].items()}
-    wrapper.model_path = str(info["checkpoint"])
-    return wrapper

@@ -1,8 +1,15 @@
 """Lightweight CLI option declarations; shared flags retain historical defaults."""
 import argparse
+from typing import Any, Mapping
+
 from mlx.core.cli_options import CliOption
 
 OPTIONS = (
+    CliOption(('--frame-skip',), {
+        'default': None,
+        'help': 'Object detection video/camera: auto for real-time playback or N frames to skip '
+                'between predictions (0 disables). Defaults to auto for display and 0 for JSON.',
+    }),
     CliOption(('--provider',), {
         'default': 'ultralytics',
         'help': 'Object-detection provider: ultralytics or libreyolo.',
@@ -207,3 +214,16 @@ OPTIONS = (
         'help': 'Warmup epoch count.',
     }),
 )
+
+
+def validate_detection_options(config: Mapping[str, Any]) -> None:
+    from mlx.core.exceptions import MLXUserError
+    from mlx.modes.object_detection.distillation import validate_distillation_options
+
+    validate_distillation_options(config)
+    if config.get("frame_skip") is not None and (
+        str(config.get("mode", "object_detection")).replace("-", "_") != "object_detection"
+        or config.get("platform", "local") != "local"
+        or config.get("action") not in {"infer-camera", "infer-video"}
+    ):
+        raise MLXUserError("--frame-skip requires local object-detection infer-video or infer-camera.")

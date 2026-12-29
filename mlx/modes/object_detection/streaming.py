@@ -18,6 +18,7 @@ class StreamInferenceResult:
     stopped_by_user: bool
     elapsed_seconds: float = 0.0
     average_fps: float = 0.0
+    frames_skipped: int = 0
 
 
 __all__ = [

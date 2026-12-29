@@ -52,8 +52,8 @@ MODE_DESCRIPTORS: tuple[ModeDescriptor, ...] = (
     ),
     ModeDescriptor(
         name="object_detection",
-        option_validator="mlx.modes.object_detection.distillation:validate_distillation_options",
-        validation_options=("distiller", "distill_loss", "distill_weight", "distill_temperature", "distill_mask_ratio"),
+        option_validator="mlx.modes.object_detection.cli_options:validate_detection_options",
+        validation_options=("distiller", "distill_loss", "distill_weight", "distill_temperature", "distill_mask_ratio", "frame_skip"),
         options="mlx.modes.object_detection.cli_options:OPTIONS",
         aliases=("object-detection",),
         runner="mlx.modes.object_detection.runner:run_object_detection",

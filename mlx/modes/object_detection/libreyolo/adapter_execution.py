@@ -7,32 +7,13 @@ import time
 import torch
 from mlx.core.exceptions import MLXUserError
 from mlx.core.artifacts import write_json_atomic as _write_json
-from mlx.modes.object_detection.adapter_tensors import _flatten_tensors
+from .adapter_verification import _identity_error as _identity_error, inject_verified
 from mlx.modes.object_detection.adapter_metrics import measure_precision_recall
 from mlx.modes.object_detection.evaluation import normalize_detection_metrics
 from mlx.modes.object_detection.feature_adapters import DEFAULT_FEATURE_ADAPTER_REGISTRY
-from .adapter_backend import (MODEL_SIZES, CollectAdapterEnvironment,
+from .adapter_families import resolve_adapter_family
+from .adapter_backend import (CollectAdapterEnvironment,
     VerifyFoundationCheckpoint, build_experimental_yolox, require_experiment_device)
-
-def _identity_error(model: torch.nn.Module, inject) -> float:
-    model.eval()
-    device = next(model.parameters()).device
-    sample = torch.randn(1, 3, 128, 128, device=device)
-    with torch.inference_mode():
-        expected = _flatten_tensors(model(sample))
-    # Modules created under inference_mode contain inference tensors that
-    # optimizers cannot update. Injection must happen in normal mode.
-    inject()
-    with torch.inference_mode():
-        actual = _flatten_tensors(model(sample))
-    if len(expected) != len(actual):
-        raise MLXUserError("Adapter injection changed the YOLOX output structure")
-    return max(
-        (float((left - right).abs().max().item()) for left, right in zip(expected, actual)),
-        default=0.0,
-    )
-
-
 
 def _restore_best_checkpoint(model: torch.nn.Module, result: dict) -> tuple[Path, dict]:
     """Restore the validation-selected weights before test evaluation/export."""
@@ -96,8 +77,7 @@ def _verify_training_checkpoint(
 class LibreYOLOExperimentBackend:
     """Provider operations used by the generic experiment coordinator."""
     def validate(self, request):
-        if request.model not in MODEL_SIZES:
-            raise MLXUserError(f"--model must be one of {', '.join(MODEL_SIZES)}")
+        resolve_adapter_family(request.model, experiment=True)
         if request.target not in {"backbone", "neck", "backbone+neck"}:
             raise MLXUserError("--adapter-target must be backbone, neck, or backbone+neck")
         if request.image_size < 32 or request.image_size % 32:
@@ -124,8 +104,8 @@ class LibreYOLOExperimentBackend:
             libreyolo_root=Path(libreyolo.__file__).resolve().parents[1]).execute()
 
     def targets(self, model, request, method, registry):
-        from .adapter_targets import yolox_targets
-        return yolox_targets(model, request.target, method, registry=registry)
+        family = resolve_adapter_family(request.model)
+        return family.select_targets(model, request.target, method, registry=registry)
 
     def run_condition(self, request, method, seed, dataset, foundation, device, registry):
         try:
@@ -386,8 +366,8 @@ class RunLibreYOLOAdapterCondition:
                 hook.remove()
 
     def _prepare_model(self, method, seed, manifest, info, device, transfer):
-        from .adapter_targets import yolox_targets
-        from ..feature_adapters import count_parameters, inject_adapters
+        family = resolve_adapter_family(self.request.model, experiment=True)
+        from ..feature_adapters import count_parameters
         model, current = VerifyFoundationCheckpoint(self.request.model, self.request.checkpoint).execute()
         if current["sha256"] != info["sha256"]:
             raise MLXUserError("Foundation checkpoint changed during the experiment")
@@ -416,19 +396,11 @@ class RunLibreYOLOAdapterCondition:
             for parameter in model.head.parameters():
                 parameter.requires_grad_(True)
         elif method != "full-finetune":
-            targets = yolox_targets(model, self.request.target, method, registry=self.registry)
-            identity_error = _identity_error(
-                model,
-                lambda: inject_adapters(
-                    model, method, targets, reduction=self.request.reduction,
-                    rank=self.request.rank, alpha=self.request.alpha,
-                    train_head=self.request.train_head, registry=self.registry,
-                ),
+            targets, identity_error = inject_verified(
+                model, family, method, self.request.target, registry=self.registry,
+                reduction=self.request.reduction, rank=self.request.rank,
+                alpha=self.request.alpha, train_head=self.request.train_head,
             )
-            if identity_error != 0.0:
-                raise MLXUserError(
-                    f"Identity verification failed for {method}: max error {identity_error}"
-                )
         counts = count_parameters(model)
         wrapper = build_experimental_yolox(model, info, str(device))
         wrapper._adapter_expected_trainable = counts["trainable"]

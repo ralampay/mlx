@@ -150,6 +150,10 @@ class OpenCVFrameSource:
     def read(self) -> tuple[bool, np.ndarray | None]:
         return self._capture.read()
 
+    def grab(self) -> bool:
+        """Advance without retrieving a decoded image for display."""
+        return self._capture.grab()
+
     def release(self) -> None:
         self._capture.release()
 

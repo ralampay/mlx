@@ -269,7 +269,7 @@ def test_stream_reports_interval_and_average_processing_fps():
     assert [event.payload["fps"] for event in progress] == pytest.approx([2.0, 2 / 1.5])
     assert result.elapsed_seconds == 2.5
     assert result.average_fps == pytest.approx(4 / 2.5)
-    assert events[-1].payload == {"event": "stream_summary", "average_fps": result.average_fps}
+    assert events[-1].payload == {"event": "stream_summary", "average_fps": result.average_fps, "frames_skipped": 0}
     assert source.released and not result.stopped_by_user
 
 

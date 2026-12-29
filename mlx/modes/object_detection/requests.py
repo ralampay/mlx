@@ -87,6 +87,7 @@ class StreamObjectDetectionRequest(ObjectDetectionRequest):
     source: str = "camera"
     file_path: Optional[str] = None
     camera_index: int = 0
+    frame_skip: int | str | None = None
 
 
 @dataclass(frozen=True)

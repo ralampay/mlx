@@ -22,10 +22,19 @@ def run_adapter_action(config):
         raise MLXUserError(f"Unsupported adapter action: {action!r}")
     if action == "adapter-verify":
         from .libreyolo.adapter_backend import VerifyFoundationCheckpoint
-        _, info = VerifyFoundationCheckpoint(
-            config.get("model") or "yolox-l",
-            adapter_path(config, "model_path", "--checkpoint"),
-        ).execute()
+        from .libreyolo.adapter_verification import PrepareAdapterModel
+
+        name = config.get("model") or "yolox-l"
+        checkpoint = adapter_path(config, "model_path", "--checkpoint")
+        if config.get("adapter"):
+            command = PrepareAdapterModel(
+                name, checkpoint, config["adapter"], target=config.get("adapter_target", "neck"),
+                reduction=config.get("adapter_reduction", 8), rank=config.get("adapter_rank", 8),
+                alpha=config.get("adapter_alpha", 1.0), train_head=config.get("train_head", False),
+            )
+        else:
+            command = VerifyFoundationCheckpoint(name, checkpoint)
+        _, info = command.execute()
         return info
     if action == "adapter-prepare":
         from .adapter_data import PrepareDawnAdapterDataset

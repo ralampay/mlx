@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 from pathlib import Path
-from time import perf_counter
+from time import perf_counter, sleep
 from typing import Any, Callable, Optional
 
 import numpy as np
 
 from mlx.core.commands import NullWorkflowReporter, WorkflowReporter, emit
 from mlx.core.exceptions import MLXUserError
+from mlx.modes.object_detection.frame_selection import (
+    LatestCameraFrames, SampledFrames, resolve_frame_skip,
+)
 from mlx.modes.object_detection.models import (
     DetectionAdapter,
     DetectionResult,
@@ -193,9 +196,17 @@ class RunObjectDetectionStream:
         renderer: Callable[[np.ndarray, DetectionResult], np.ndarray],
         reporter: Optional[WorkflowReporter] = None,
         clock: Callable[[], float] = perf_counter,
+        sleeper: Callable[[float], None] = sleep,
+        frame_skip: int | str = 0,
+        source_kind: str = "video",
     ) -> None:
         self.detector = detector
-        self.frame_source = frame_source
+        skip = resolve_frame_skip(frame_skip, headless=False)
+        self.frame_source = (
+            LatestCameraFrames(frame_source)
+            if skip == "auto" and source_kind == "camera"
+            else SampledFrames(frame_source, skip=skip, clock=clock, sleep=sleeper)
+        )
         self.frame_sink = frame_sink
         self.renderer = renderer
         self.reporter = reporter or NullWorkflowReporter()
@@ -231,26 +242,31 @@ class RunObjectDetectionStream:
             finally:
                 self.frame_sink.close()
 
+        skipped = self.frame_source.frames_skipped
         elapsed = max(0.0, completed - started)
         average_fps = frames_processed / elapsed if elapsed > 0 else 0.0
         emit(
             self.reporter,
             "success",
             f"Object-detection stream processed {frames_processed} frame(s).",
-            payload={"event": "stream_summary", "average_fps": average_fps},
+            payload={"event": "stream_summary", "average_fps": average_fps, "frames_skipped": skipped},
         )
         return StreamInferenceResult(
             frames_processed=frames_processed,
             stopped_by_user=stopped_by_user,
             elapsed_seconds=elapsed,
             average_fps=average_fps,
+            frames_skipped=skipped,
         )
 
     def _report_fps(self, frames_processed: int, fps: float) -> None:
         emit(
             self.reporter, "progress", "Object-detection stream performance.",
             current=frames_processed,
-            payload={"event": "stream_fps", "fps": fps, "frames_processed": frames_processed},
+            payload={
+                "event": "stream_fps", "fps": fps, "frames_processed": frames_processed,
+                "frames_skipped": self.frame_source.frames_skipped,
+            },
         )
 
 

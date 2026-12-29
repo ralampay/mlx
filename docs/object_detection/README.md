@@ -11,6 +11,7 @@
 - [End-to-End Workflow](#end-to-end-workflow)
 - [Training](#training)
 - [Provider-neutral benchmarking](#provider-neutral-benchmarking)
+- [Frame skipping for video and camera inference](#frame-skipping-for-video-and-camera-inference)
 - [Webcam Inference](#webcam-inference)
 - [Video Inference](#video-inference)
 - [ONNX Conversion](#onnx-conversion)
@@ -84,6 +85,9 @@ The neutral source is split by responsibility:
 - `libreyolo/`: Ralampay LibreYOLO training, conversion, model resolution, and decoding.
 - `ultralytics/`: Ultralytics training, conversion, model resolution, and decoding.
 - `tracking/`: detector-neutral online tracking types, protocol, and per-frame command.
+
+For CPU-only YOLOX and LibreYOLO26 foundation checks, see
+[Verify DRAX injection without training](drax-residual-fusion.md#verify-injection-without-training).
 
 The [YOLOX-L adapter experiment guide](./yolox_adapters.md) covers the
 foundation checkpoint, deterministic DAWN split, adapter conditions, targeted
@@ -637,6 +641,28 @@ confidence threshold of `0.001`, NMS IoU `0.6`, and 300 maximum detections by de
 `--validation-confidence`, `--validation-iou`, and `--validation-max-detections` options override
 those settings. For publishable comparisons, keep the dataset split, image size, thresholds,
 maximum detections, and evaluator backend consistent across models.
+
+## Frame skipping for video and camera inference
+
+Both LibreYOLO and Ultralytics use the same `--frame-skip` option for
+`infer-video` and `infer-camera`.
+
+| Option | Behavior |
+| --- | --- |
+| `--frame-skip auto` | Follow the file's playback clock or use the latest camera frame. Default with a display. |
+| `--frame-skip 0` | Process every frame at the detector's speed. Default with `--format json`. |
+| `--frame-skip 2` | Process the first frame and every third frame thereafter. Any nonnegative integer sets the number to skip between predictions. |
+
+Automatic file playback uses the source FPS. If that information is unavailable
+or invalid, MLX processes every frame. For cameras, a background reader replaces
+older pending frames while inference runs. Only analyzed frames are displayed.
+For example, a detector running at 5 FPS on a 30 FPS recording can keep up with
+the timeline by skipping roughly five frames per prediction. Brief events can
+be missed. Use `--frame-skip 0` when every frame matters.
+
+The FPS display counts predictions per elapsed second. The skipped count
+includes frames MLX discarded or replaced. JSON results include `frames_skipped`
+alongside `frames_processed` and `average_fps`.
 
 ## Webcam Inference
 

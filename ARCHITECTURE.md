@@ -20,6 +20,30 @@ tests, or another application without rewriting their orchestration. The governi
 
 ## Layers and Dependency Direction
 
+### Adapter detector families
+
+`object_detection.libreyolo.adapter_families` resolves exact adapter model aliases to
+immutable `AdapterDetectorFamily` definitions. A family supplies sizes, a lazy raw
+detector constructor, placement policy and capability flags. Add new detector families
+here. Register new mathematical adapters separately in `feature_adapters.registry`.
+The YOLOX definition delegates placement to the existing `adapter_targets.yolox_targets`
+entrypoint. Its trainer binding lives in `adapter_families.yolox` and remains available
+from `adapter_backend` for compatibility.
+
+`VerifyFoundationCheckpoint` validates the requested family, detection task and size,
+builds the raw model and loads its state strictly on CPU. LibreYOLO26 requires the
+LibreYOLO metadata schema. YOLOX retains support for older metadata. The historical
+`MODEL_SIZES` allowlist and v1 adapter detector format remain YOLOX-specific.
+
+With an adapter method, `adapter-verify` runs `adapter_verification.PrepareAdapterModel`.
+It returns the injected model in evaluation mode and a report to Python callers. The CLI
+returns only the report. Verification and YOLOX experiments share `inject_verified`,
+which selects targets, injects outside inference mode and checks for zero output change.
+LibreYOLO26 detection supports convolution adapters at the three neck lateral projections
+and the input/output projections of four CSP stages. Missing or incompatible projections
+fail verification. Training, calibration and adapted detector reconstruction remain
+YOLOX-only. See [verification examples](docs/object_detection/drax-residual-fusion.md).
+
 ### Supervised adapter taxonomy transfer
 
 Active research adapters live in `object_detection.feature_adapters`, independent
@@ -416,6 +440,23 @@ end-of-stream reads and resource cleanup are excluded. `StreamInferenceResult` e
 `elapsed_seconds` and `average_fps`, including in headless JSON output. Empty streams
 and zero-duration measurements return zero FPS. The command remains independent of
 terminal formatting and provider-specific GPU timing APIs.
+
+Object-detection stream runners resolve `--frame-skip` before loading the model.
+Display defaults to `auto`, JSON to `0`. Direct `RunObjectDetectionStream` callers
+default to exhaustive reads and can supply `frame_skip`, `source_kind` (video or
+camera), a monotonic clock and a sleeper. The mode's `frame_selection` module
+wraps the injected source. `SampledFrames` uses fixed counts or, for automatic
+file playback, the source FPS and elapsed time. It waits for early frames and
+discards overdue frames via optional OpenCV `grab()` or ordinary reads. Missing
+or unusable FPS disables pacing and skipping. `LatestCameraFrames` reads the
+first camera frame synchronously, then gives the capture worker exclusive
+ownership of reads and release. A single pending frame is replaced on arrival.
+Inference, annotation and display stay on the caller thread.
+
+Stream events and results include `frames_skipped` for discarded file frames
+and overwritten camera frames. FPS counts completed predictions per elapsed
+second, including pacing waits. Tracking and other modes retain their own
+frame consumption policies.
 
 Before camera/video detector construction, `ReportInferenceDevice` emits requested
 CUDA-device diagnostics, identifying the PyTorch ROCm/CUDA runtime and GPU when

@@ -66,22 +66,7 @@ reduction=16, alpha=1.0, train_head=True)` with targets obtained through
 `yolox_targets(model, "neck", "drax-residual-fusion")`. Set `train_head` to match
 the comparison protocol. The direct class defaults to reduction 16; shared CLI
 and injection defaults remain 8, so specify 16 explicitly. Rank is unused.
-Keep checkpoint, dataset, head policy, batch size, seeds and training schedule
-matched to the baselines. Use a fresh output directory. Existing study queues
-are not modified automatically. No accuracy improvement has yet been measured.
-
-## Parameter comparison
-
-Counts use YOLOX-L's same 26 neck convolution targets. Adapter counts include
-all trainable weights and biases. The six-class head contributes 7,552,801
-parameters when fully trained; frozen foundation parameters are excluded.
-
-| Method | Adapter parameters | Adapter + six-class head | New adapter savings versus method |
-| --- | ---: | ---: | --- |
-| LoRA-8 | 178,176 | 7,730,977 | 783,548 more (5.40x adapter size) |
-| LoRA-100 | 2,227,200 | 9,780,001 | 1,265,476 fewer (56.8%) |
-| DRAX spatial, reduction 8 | 2,056,724 | 9,609,525 | 1,095,000 fewer (53.2%) |
-| DRAX residual fusion, reduction 16 | 961,724 | 8,514,525 | Reference |
+## Parameter counts
 
 Per adapted convolution, with input/output channels I/O and hidden width
 h = max(1, floor(I / reduction)), the new adapter has

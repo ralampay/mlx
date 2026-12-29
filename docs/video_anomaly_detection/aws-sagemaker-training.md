@@ -28,21 +28,21 @@ python -m mlx --mode video-anomaly-detection --platform aws --action train-all \
 in S3 before submission. Explicit common training options on the CLI override YAML. The result
 contains the batch ID and SageMaker job name.
 
-## Avenue dataset contract
+## Dataset contract
 
 The example uses
-`s3://mlx-video-anomaly-datasets/avenue-video-anomaly-detection.zip`. The ZIP must contain one MLX
+`s3://example-datasets/video.zip`. The ZIP must contain one MLX
 dataset root, directly or below one wrapper directory:
 
 ```text
-avenue/
+dataset/
 ├── train/normal/<sequence>/<ordered-frame>.jpg
 ├── val/normal/<sequence>/<ordered-frame>.jpg
 └── test/{normal,anomaly}/...       # optional for training
 ```
 
 The entrypoint uses the shared safe ZIP extractor and mode-owned dataset-root validation. A raw
-Avenue download without `train/normal` and `val/normal` is rejected; prepare the frame-sequence
+dataset archive without `train/normal` and `val/normal` is rejected; prepare the frame-sequence
 layout described in the [video-anomaly guide](./README.md#generic-dataset-layout).
 
 ## Recommended parameters

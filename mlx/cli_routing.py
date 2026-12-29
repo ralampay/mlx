@@ -119,7 +119,7 @@ MODE_DESCRIPTORS: tuple[ModeDescriptor, ...] = (
         aliases=("text-embedding", "nlp"),
         runner="mlx.modes.text_embedding.runner:run_text_embedding",
         default_action="embed",
-        actions=("embed", "benchmark", "ls-metrics", "ls-vector-stores", "ls-embedding-backends", "prepare-datasets", "benchmark-autoencoders", "select-autoencoder-settings"),
+        actions=("embed", "benchmark", "ls-metrics", "ls-vector-stores", "ls-embedding-backends", "prepare-datasets", "benchmark-autoencoders"),
         purpose="GGUF text embedding and retrieval benchmarking workflows",
     ),
 )

@@ -61,7 +61,7 @@ def test_completed_study_reused_without_execution_or_writes(tmp_path, monkeypatc
         (run / name).write_text('{}')
     before = {str(p):p.read_bytes() for p in tmp_path.rglob('*') if p.is_file()}
     verified = []
-    monkeypatch.setattr(RunQueuedTransferStudy, "_verify", lambda c: verified.append(c))
+    monkeypatch.setattr(queue, "verify_transfer_inputs", lambda c: verified.append(c))
     monkeypatch.setattr(RunQueuedTransferStudy, "execute", lambda self: pytest.fail("Must not replay completed study"))
     queue.ReuseCompletedTransferStudy(config, resume=True).execute()
     assert verified
@@ -79,3 +79,112 @@ def test_waiting_study_delegates_with_explicit_resume(tmp_path, monkeypatch):
     monkeypatch.setattr(RunQueuedTransferStudy, "execute", lambda self: calls.append((self.path, self.resume)))
     queue.ReuseCompletedTransferStudy(config, resume=True).execute()
     assert calls == [(config, True)]
+
+
+def test_queue_lock_conflicts_and_unavailable_platform(tmp_path, monkeypatch):
+    import sys
+    from mlx.modes.object_detection.queue_lock import queue_lock
+
+    lock = tmp_path / "queue.lock"
+    if sys.platform != "win32":
+        with queue_lock(lock), pytest.raises(MLXUserError, match="already running"):
+            with queue_lock(lock):
+                pytest.fail("Second caller should not acquire the lock")
+    monkeypatch.setitem(sys.modules, "fcntl", None)
+    with pytest.raises(MLXUserError, match="POSIX"):
+        with queue_lock(lock):
+            pytest.fail("Locking must fail closed")
+
+
+def test_queue_reports_missing_gpu_query(monkeypatch):
+    def unavailable(*args, **kwargs):
+        raise FileNotFoundError
+    monkeypatch.setattr(queue.subprocess, "run", unavailable)
+    with pytest.raises(MLXUserError, match="nvidia-smi"):
+        queue.active_cuda_jobs()
+
+
+def test_transfer_plan_runs_with_injected_backend_and_custom_conditions(tmp_path):
+    from mlx.core.artifacts import sha256_file, write_json_atomic
+    from mlx.modes.object_detection.transfer_baseline import VerifyTransferBaseline
+
+    dataset = tmp_path / "dataset"
+    output = tmp_path / "output"
+    manifest = {"classes": ["new"], "dataset": "sample", "selection_sha256": "split"}
+    write_json_atomic(dataset / "manifest.json", manifest)
+    write_json_atomic(dataset / "test.json", {"images": [], "annotations": [], "categories": []})
+    write_json_atomic(dataset / "data.yaml", {"names": manifest["classes"]})
+    for kind in ("images", "labels"):
+        for split in ("train", "val", "test"):
+            (dataset / kind / split).mkdir(parents=True)
+    checkpoint = tmp_path / "model.pt"
+    checkpoint.write_bytes(b"weights")
+    plan = dict(output=str(output), dataset=str(dataset), checkpoint=str(checkpoint),
+                model="test-model", checkpoint_sha256=sha256_file(checkpoint),
+                dataset_selection_sha256="split", sources={}, dataset_files={},
+                methods=["lora"], seeds=[7, 11], epochs=3, image_size=32, device="cpu",
+                amp=False, lr=.01, head_policy="reset-classifiers", train_head=True,
+                rank=2, reduction=4, target="neck", effective_batch_size=6, report_gallery=False,
+                conditions=[dict(id=name, method="lora", rank=rank, alpha=1)
+                            for name, rank in [("small", 2), ("large", 4)]])
+    path = output / "plan.json"
+    write_json_atomic(path, plan)
+    calls = []
+
+    class Backend:
+        def validate(self, request):
+            assert request.model == "test-model"
+
+        def resolve_device(self, device):
+            return device
+
+        def verify_foundation(self, request):
+            return None, {"classes": {0: "old"}, "nc": 1, "sha256": sha256_file(checkpoint)}
+
+        def collect_environment(self, request, device):
+            write_json_atomic(request.output / "environment.json", {})
+            return {}
+
+        def study_metadata(self, request):
+            return {}
+
+        def calibrate(self, request, classes):
+            assert classes == ["new"]
+            return {"physical_batch_size": 3 if request.rank == 4 else 6}
+
+        def run_condition(self, request, method, seed, dataset, foundation, device, registry):
+            assert request.batch_size == 3 and request.gradient_accumulation == 2
+            key = request.method_id(method)
+            if request.output == output:
+                calls.append((key, seed))
+            run = request.output / key / f"seed-{seed}"
+            metrics = dict(status="completed", method=key, seed=seed, epochs=request.epochs,
+                           physical_batch_size=3, effective_batch_size=6, head_policy=request.head_policy,
+                           train_head=True, checkpoint_sha256=foundation["sha256"],
+                           dataset_selection_sha256="split", seconds_per_epoch=1, mAP50=.6,
+                           mAP50_95=.4, precision=.5, recall=.5, training_seconds=3, trainable_percent=5)
+            write_json_atomic(run / "metrics.json", metrics)
+            write_json_atomic(run / "config.json", {})
+            write_json_atomic(run / "adapter/checkpoint.pt", {})
+            return metrics
+
+        def cache_predictions(self, request, method, seed, classes):
+            run = request.output / request.method_id(method) / f"seed-{seed}"
+            write_json_atomic(run / "predictions.json", [])
+            write_json_atomic(run / "scores.json", {"all": {"mAP50_95": .3}})
+            write_json_atomic(run / "inference.json", {"mean_end_to_end_ms": 1})
+
+        def release(self, device):
+            assert device == "cpu"
+
+    RunQueuedTransferStudy(path, backend=Backend(), active_jobs=lambda: []).execute()
+    assert calls == [("small", 7), ("large", 7), ("large", 11), ("small", 11)]
+    paired = json.loads((output / "aggregate/paired-superiority.json").read_text())
+    assert paired["large_minus_small"]["holm_adjusted_p"] == 1
+    baseline = VerifyTransferBaseline(output, plan).execute()
+    assert baseline["runs"] == 4 and baseline["physical_batch_size"] == 3
+    with pytest.raises(MLXUserError, match="Incompatible baseline"):
+        VerifyTransferBaseline(output, dict(plan, required_physical_batch=2)).execute()
+    checkpoint.write_bytes(b"changed")
+    with pytest.raises(MLXUserError, match="snapshot changed"):
+        queue.ReuseCompletedTransferStudy(path, resume=True).execute()

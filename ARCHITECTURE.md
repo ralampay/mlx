@@ -49,19 +49,14 @@ YOLOX-only. See [verification examples](docs/object_detection/drax-residual-fusi
 Active research adapters live in `object_detection.feature_adapters`, independent
 of LibreYOLO. This includes the layers, factory, injection and compact state
 serialization. `object_detection.libreyolo.adapter_targets` isolates YOLOX
-placement. LibreYOLO retains a frozen legacy copy for backward compatibility,
-not a dependency on MLX; state-dict names and original initialization are preserved.
-New adapter work must extend the MLX implementation, not the compatibility copy.
+placement. MLX tests initialization, gradients and state serialization directly
+against its own adapter implementations.
 Existing provider-owned detector definitions and taxonomy-head utilities remain
 provider-owned. Historical source snapshots are never rewritten during migration.
 
 `SnapshotRepositories` in `mlx.core.repository_snapshot` owns immutable source
 copies and checksums, shared by transfer and same-taxonomy study preparation.
-Fixed DAWN/CSP-Drax study coordinators and machine-specific study launchers have been removed.
-Callers supply paths and experiment settings to the reusable commands. Adapter
-implementations, reconstruction, generic training, reporting and dataset conversion
-remain mode-owned. The removed DAWN priority/paired and CSP-Drax comparison workflows
-have no compatibility entrypoints; their model implementations remain available.
+Callers supply paths, methods and runtime settings to mode-owned commands.
 `GenerateAdapterReport` derives paired comparators from completed input methods,
 including custom aliases in `extra_runs`, rather than a fixed study method list.
 Duplicate method/seed identities remain errors.
@@ -90,23 +85,18 @@ classifier replacement and strict trainable-plus-head-buffer checkpoint loading.
 The foundation is always loaded strictly before changing the classifiers, even
 when source and target class counts happen to match.
 
-`PrepareTransferStudy` snapshots model/source provenance without duplicating data.
-`RunQueuedTransferStudy.execute()` owns the locked, fail-stop local CUDA queue,
-common-batch calibration, six smoke runs and interleaved seed matrix. CUDA provider
-details reside in `libreyolo.transfer_backend`; `GenerateTaxonomyTransferReport`
-reuses COCO scoring, paired statistics and qualitative rendering. The thin
-`scripts/experiments/neu_det_adapters.py` entrypoint runs through the existing detached
-`experiment-job.py` supervisor. Resume requires explicit acknowledgement and verifies
-snapshots; completed compatible conditions are reused, incomplete runs are not overwritten.
-Native best/last checkpoints are retained; compact transfer checkpoints include head
-BatchNorm buffers and are distinct from legacy same-taxonomy adapter checkpoints.
+`RunQueuedTransferStudy` consumes a caller-owned plan. The entrypoint is
+`scripts/experiments/transfer.py`. The queue verifies inputs before and after
+waiting for resources, calibrates a shared batch and interleaves seeded runs.
+`adapter_composition` supplies the default LibreYOLO transfer backend for
+device resolution, environment checks, calibration, training and prediction caching.
+Callers can inject the backend, process query and input verifier independently.
+`transfer_inputs.verify_transfer_inputs` also protects read-only completed-run reuse.
+Compact transfer checkpoints include head BatchNorm buffers.
 
 Transfer plans optionally declare per-condition IDs, backend methods, ranks and alphas.
 `AdapterExperimentRequest.condition_id` (CLI `--condition-id`) separates run identity
-from adapter implementation for a single taxonomy-transfer method. Thus `lora-r100`
-reuses LoRA, while MLX registers `drax-spatial`, the hybrid's spatial-only
-convolution wrapper with reference-matched initialization and no retained LoRA branch.
-Both retain the existing 26-convolution neck policy.
+from adapter implementation for a single taxonomy-transfer method.
 
 `drax-residual-fusion` is a separate MLX convolution adapter with a
 compressed channel-normalized path, internal spatial identity skip, and
@@ -118,24 +108,19 @@ CLI/injection defaults remain 8 for compatibility. MLX records reduction, alpha,
 seed and injection paths for strict reconstruction and resume validation.
 See `docs/object_detection/drax-residual-fusion.md` for usage and parameter counts.
 
-Queue counts and order derive
-from the configured conditions; ablations require the original physical batch eight.
-`VerifyTransferBaseline` pins completed baseline artifacts and validates protocol/data
-compatibility. Baselines remain read-only; new snapshots, ten runs, combined reports
-and galleries live in a separate study. Combined reports consistently use cached COCO
-scores, retain native metrics separately, and declare four paired ablation comparisons.
+`VerifyTransferBaseline` validates run counts, protocol and batch settings against
+recorded plans and hashes baseline artifacts. `GenerateTaxonomyTransferReport`
+uses cached COCO scores and compares each pair of condition IDs on shared seeds.
+Holm adjustment requires the full declared matrix, including any baseline.
 
-`remote_sensing_pilot` retains dataset-view conversion and execution of caller-supplied
-study queues. It does not prescribe a dataset inventory, condition matrix, seed budget
-or training schedule. Dataset views preserve annotations, splits and source hashes.
-Transfer requests expose label capacity and detection limits at the provider boundary.
+`remote_sensing_data.PrepareRemoteAdapterDataset` creates a view retaining annotations,
+splits and source hashes. `transfer_suite.RunTransferSuite` coordinates independent plans
+and aggregates results by dataset. `adapter_queue` isolates NVIDIA process inspection.
+Detection queues acquire a POSIX lock only during execution.
 
-`adapter_queue` isolates CUDA client filtering and read-only completed-study reuse.
-Nautilus is excluded only when its exact system executable is verified through
-procfs; unknown or unverifiable clients remain blocking. Recovery of immutable
-experiment snapshots may load a separately hashed scheduler-only override at the
-composition boundary. Training/model snapshots and study manifests remain unchanged;
-completed studies are verified and reused without rewriting their artifacts.
+`RunComparisonSuite` passes a provider-neutral `ComparisonRequest` to the injected
+backend. `LibreYOLOComparisonBackend` builds a standard `TrainObjectDetectionRequest`
+for scratch training. See [configuration](docs/object_detection/architecture-suite.md).
 
 ```text
 CLI (`mlx.cli`)
@@ -297,7 +282,7 @@ The primary workflow commands are:
 | Video anomaly detection | `TrainVideoAnomalyModel`, `BenchmarkVideoAnomalyModel`, `InferVideoAnomaly`, `ListVideoAnomalyModels`, AWS all-model submit/status/resume commands |
 | Object detection | `TrainObjectDetectionModel`, `FineTuneObjectDetectionModel`, `BenchmarkObjectDetectionModel`, `CreateObjectDetector`, `ConvertObjectDetectionModel`, `ListObjectDetectionModels`, `RunObjectDetectionStream`, `PrepareDawnAdapterDataset`, `VerifyFoundationCheckpoint`, `CalibrateAdapterBatchSize`, `RunAdapterExperiment`, `GenerateAdapterReport`, `CacheAdapterSlicePredictions`, `GenerateAdapterSliceReport`, AWS submit/status/stop/resume and best-model locator commands |
 | Tracking | `CreateTrackingAlgorithm`, `RunObjectDetectionTrackingCommand`, `RunTrackByDetectionCommand`, `RunTrackingVideo`, `PrepareTrackingBenchmarks`, `CompileTrackingVideo`, `BenchmarkTrackingDataset`, `ExportMOTFromClassAwareTracking`, `BenchmarkMOTTracking`, `EvaluateTracking`, `ExportTrackingReplay` |
-| Text embedding | `EmbedTextCommand`, `BenchmarkTextEmbeddingCommand`, `PrepareRetrievalDatasets`, `BenchmarkAutoencoderRetrieval`, `TransformEmbeddingArtifacts`, `AnalyzeAutoencoderRetrieval`, `BenchmarkConfiguredAutoencoders`, `SelectAutoencoderExperimentSettings`; legacy `EmbedCsvCommand` remains supported |
+| Text embedding | `EmbedTextCommand`, `BenchmarkTextEmbeddingCommand`, `PrepareRetrievalDatasets`, `BenchmarkAutoencoderRetrieval`, `TransformEmbeddingArtifacts`, `AnalyzeAutoencoderRetrieval`, `BenchmarkConfiguredAutoencoders`; legacy `EmbedCsvCommand` remains supported |
 | Time series | `TrainTimeSeriesGenerator`, `SynthesizeTimeSeries`, `BenchmarkSyntheticTimeSeries` |
 | Autoencoder | `TrainAutoencoder`, `EmbedAutoencoder`, `ListAutoencoderModels`, `ListAutoencoderLosses` |
 
@@ -666,34 +651,20 @@ definitions; explicit filesystem paths remain supported for custom architectures
 
 LibreYOLO training and listing share an immutable model specification inventory and a lazy
 provider-local `model_factory.build_scratch_model` construction boundary. The inventory selects
-public library classes: `LibreYOLO9` for `yolo9-{t,s,m,c}` and `yolo9-s-drax-b5`, `LibreYOLOX`
-for `yolox-{n,t,s,m,l,x}`, `LibreYOLO9DraxMobileNetV3Large` for
-`yolo9-drax-mobilenet-v3-large-{t,s,m,c}`, and `LibreYOLOXDraxMobileNetV3Large` for
-`yolox-drax-mobilenet-v3-large-{n,t,s,m,l,x}`, and `LibreYOLOXDraxCSPM` for
-`yolox-drax-csp-m`. The MobileNet
-Drax MobileNet pyramid variant fixes the compact pyramid backbone with a 0.67-deep, 0.875-wide
-YOLOX neck/head. The CSP-Drax model keeps the YOLOX-M CSPDarknet backbone and
-uses a P3 refiner, a compact P5 Drax block, and a narrower PAN/head. These variants have
-separate checkpoint families.
-New architectures extend this inventory rather than
-adding selection branches to training or listing commands. Missing public classes raise an
-actionable provider-build error; importing MLX does not import the provider library.
-
-Only `yolo9-s-drax-b5` receives `DraxConfig`: B5 only, attention and efficient mode enabled,
-average fusion, and zero drop path. MobileNet variants own their fixed Drax configuration in
-LibreYOLO. Their `pretrained=True` training initializes ImageNet backbone features only;
-construction and listing do not download weights. Warm starts, resume, inference, benchmarking,
-and conversion use the generic `LibreYOLO` checkpoint loader, preserving checkpoint architecture
-and provider-owned preprocessing. Non-detection tasks and cross-provider checkpoint loading
+the public `LibreYOLOX` constructor for `yolox-{n,t,s,m,l,x}`.
+Extend the inventory when adding supported scratch models.
+The factory raises `MLXUserError` when a required constructor is unavailable.
+AWS train, fine-tune and resume configuration calls the optional provider
+`validate_training_model` hook before creating infrastructure. LibreYOLO uses
+the same model inventory as local training. Historical job status and stop
+operations do not require a currently supported training architecture.
+`model_factory.load_detector_checkpoint` centralizes ordinary provider loading for
+warm starts, resume, inference, benchmarking, conversion and comparison reloads.
+It rejects models identified by LibreYOLO as YOLO9, including P2 and E2E variants.
+Other generic checkpoints retain provider-owned preprocessing and reconstruction.
+Non-detection tasks and cross-provider checkpoint loading
 remain outside the neutral provider contract. ONNX export relocation supports destinations on
 another filesystem and translates file-transfer errors at the conversion boundary.
-
-For `yolox-drax-mobilenet-v3-large`, the training request forwards the optional
-`incremental_adapter`, `incremental_adapter_train_only`, and
-`incremental_adapter_type` controls to the LibreYOLO provider.
-The provider validates their dependency, while LibreYOLO owns adapter attachment, foundation
-freezing, BatchNorm mode handling, and optimizer construction. Other providers do not implement
-this family-specific training behavior.
 
 Local detector feature distillation is configured by typed training-request fields
 `distiller`, `distill_loss`, `distill_weight`, `distill_temperature`, and
@@ -703,11 +674,7 @@ and providers before dataset staging. `TrainLibreYOLOObjectDetection` composes
 provenance, and translates options to LibreYOLO training arguments. LibreYOLO owns
 teacher freezing, feature taps, losses, and optimizer integration; no teacher is
 added to MLX inference or model definitions. `distillation.json` records teacher
-SHA-256 and effective loss settings beside the run checkpoints. Scratch/fine-tune
-script entrypoints protect against accidental automatic recovery. The local shell
-entrypoint accepts model, teacher/student paths, local or S3 data, and training
-options; CLI overrides environment defaults, and relative paths remain relative
-to the caller. It only composes the existing CLI workflow. See
+SHA-256 and effective loss settings beside the run checkpoints. See
 [local distillation](docs/object_detection/distillation.md) for usage.
 
 ## One-Class Image Recognition
@@ -1177,11 +1144,8 @@ parameter-count listings may construct models; metadata-only discovery must not 
 Classification and segmentation runners normalize loss options before constructing typed training
 requests; legacy Python factories continue accepting JSON paths or mappings.
 
-LibreYOLO incremental neural adapters remain provider-owned, distinct from inference adapters.
-Before adapter training, the integration verifies that either the train signature or the trainer's
-configuration fields explicitly declare all requested adapter controls. Generic `**kwargs` alone
-is not evidence of support. Unsupported versions fail with `MLXUserError` rather than silently
-performing full-model training. These legacy incremental controls are separate from MLX-owned research feature adapters.
+The training boundary rejects enabled legacy incremental adapter options in
+Python mappings to prevent accidental full-model training.
 
 Detection inference accepts an optional `ObjectDetectionRequest.adapter` path through
 `--adapter`. The LibreYOLO provider constructs `LoadAdaptedYOLOX`, which reads the adapter's
@@ -1201,8 +1165,8 @@ benchmarking; adapter-study actions retain their existing method-selection seman
 
 The YOLOX-L feature-adapter study is a separate local research workflow. MLX owns active
 feature adapters, registry, injection, serialization, and provider-bound YOLOX placement and
-reconstruction. LibreYOLO owns ordinary detector models and generic provider training. Its
-legacy adapter package is frozen compatibility support. MLX owns DAWN Parquet-to-YOLO conversion, the seed-42 stratified split,
+reconstruction. LibreYOLO owns ordinary detector models and generic provider training.
+MLX owns DAWN Parquet-to-YOLO conversion, the seed-42 stratified split,
 CUDA-required execution, batch calibration, training/evaluation orchestration, memory/timing,
 per-seed artifacts, and aggregate statistics. The workflow loads the unmodified foundation state
 dict before injection and defaults to the three PAFPN outputs at strides 8, 16, and 32. It never
@@ -1239,7 +1203,7 @@ strictly reconstructs each validation-selected model, requires CUDA, verifies un
 against the original run, and stores checksum-addressed per-image predictions without invoking
 training. `GenerateAdapterSliceReport` consumes those caches on CPU to report DAWN weather and pooled
 weather groups, COCO object sizes, classes, class-weather intersections, and validation-defined
-frozen-baseline difficulty. Seed-paired Drax comparisons and clustered image-bootstrap intervals are
+frozen-baseline difficulty. Seed-paired comparisons against the configured reference and clustered image-bootstrap intervals are
 analysis outputs; low-support weather slices remain explicitly descriptive.
 
 ## Adapter Extension Contracts
@@ -1309,8 +1273,9 @@ verified resume without altered batch settings. No training or target-driven sel
 part of this workflow. `GenerateTransferReport` and `GenerateTransferGallery` consume
 caches without CUDA, with complete seed-paired superiority statistics and all-image boxes.
 `core.paired_superiority` supplies two-sided paired t intervals/tests, exact sign flips and
-Holm adjustment independently of the existing equivalence-analysis API. Five training
-seeds are the inference unit; correlated target frames are not treated as independent seeds.
+Holm adjustment independently of the existing equivalence-analysis API. Configured training seeds are the inference unit.
+Zero-shot reports compare the first trained method with each alternative and the
+frozen foundation, correcting overall and slice tests separately.
 
 The CLI requires a dedicated output path; runtime dataset/model paths remain explicit
 configuration, never package constants. Source snapshots, hashes, environment, fixed
@@ -1425,12 +1390,10 @@ its evaluations. Training costs and model/PCA bytes are reported once per run, w
 transformation and search times are per evaluation. PCA and deterministic truncation have explicit
 kind/seed semantics; deterministic controls are not replicated to inflate statistical sample size.
 
-`SelectAutoencoderExperimentSettings` is exposed as `select-autoencoder-settings`. It verifies a
-complete pilot and selects coefficients solely from held-out document reconstruction ratios against
-matched controls; it never reads retrieval metrics. It emits frozen confirmation settings and an
-auditable selection record. `AnalyzeConfiguredAutoencoders` requires every expected cell and reports
+Pilot and confirmation variants are supplied explicitly in the input config.
+`AnalyzeConfiguredAutoencoders` requires every expected cell and reports
 prespecified non-inferiority and superiority families with separate Holm corrections. The analysis
-unit remains the dataset. See `docs/retrieval-autoencoders.md` for protocol, counts, and launchers.
+unit remains the dataset. See `docs/retrieval-autoencoders.md` for configuration and outputs.
 
 ### Orthogonal tied projections and supervised experiment processes
 
@@ -1457,8 +1420,7 @@ retained in reports; two-sided difference tests have a separate Holm family from
 non-inferiority and prespecified secondary tests. Confidence intervals remain unadjusted.
 
 `scripts/experiment-job.py` is a reusable POSIX-only process supervisor outside ML workflow code.
-Fixed autoencoder recipes and their shell launchers have been removed; callers supply
-configuration through the existing benchmark CLI. Foreground and background execution share
+Callers supply configuration through the benchmark CLI. Foreground and background execution share
 an advisory per-output lock. Detached workers use nohup, a new session, disconnected stdin,
 timestamped logs, PID/child PID metadata, explicit thread settings, and exit-status records.
 The experiment child inherits the lock descriptor so a lost supervisor does not permit a
@@ -1497,16 +1459,7 @@ bootstrap intervals conditional on the fixed datasets. CLI scripts under
 `scripts/` supply protocol paths and dependencies; RAG orchestration and
 statistics remain mode-owned rather than in the runners.
 
-## YOLOX MobileNet Drax architecture ablations
-
-LibreYOLO's YOLOX-Drax-MobileNetV3 wrapper owns the optional `architecture_variant`
-constructor preset. MLX extends the existing immutable model inventory with three
-L-size ablation aliases ending in `-refine-p3p4`, `-spp-p5`, and `-balanced-drax`,
-plus the integrated M-size `-pyramid-drax` candidate used for parameter-constrained
-comparisons. Its lazy factory injects the preset and rejects provider versions that
-would silently ignore it. Neural blocks, preprocessing, strict checkpoint reconstruction, class-count
-rebuilding, and distributed worker reconstruction remain provider-owned. The
-unchanged family is the default; variants require the matching LibreYOLO build.
+## Detection training controls
 
 `TrainObjectDetectionRequest` adds optional `workers`, `eval_interval`,
 `no_aug_epochs`, and `patience` values, forwarded by the LibreYOLO boundary after

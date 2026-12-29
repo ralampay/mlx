@@ -1,4 +1,4 @@
-"""Legacy API parity and self-contained model compatibility."""
+"""MLX adapter round trips and self-contained model compatibility."""
 import copy
 from types import SimpleNamespace
 
@@ -15,14 +15,13 @@ from mlx.modes.object_detection.libreyolo.adapter_targets import yolox_targets
 
 
 @pytest.mark.parametrize('method', current.available_adapters())
-def test_legacy_parity_initialization_gradient_state_and_update(method):
-    from libreyolo import adapters as legacy
+def test_mlx_initialization_gradient_state_and_update(method):
     torch.manual_seed(7)
     original = nn.Sequential(nn.Conv2d(16, 16, 1))
     models = [copy.deepcopy(original), copy.deepcopy(original)]
-    for api, model in zip((legacy, current), models):
+    for model in models:
         torch.manual_seed(12)
-        api.inject_adapters(model, method, {'0': 16}, reduction=4, rank=8)
+        current.inject_adapters(model, method, {'0': 16}, reduction=4, rank=8)
     for key, value in models[0].state_dict().items():
         assert torch.equal(value, models[1].state_dict()[key])
     x = torch.randn(2, 16, 7, 7)
@@ -39,7 +38,7 @@ def test_legacy_parity_initialization_gradient_state_and_update(method):
     torch.optim.SGD([p for p in models[1].parameters() if p.requires_grad], lr=.1).step()
     assert any(not torch.equal(before[k], p) for k,p in models[1].named_parameters() if p.requires_grad)
     assert all(torch.equal(before[k], p) for k,p in models[1].named_parameters() if not p.requires_grad)
-    legacy.load_adapter_state_dict(models[0], current.adapter_state_dict(models[1]))
+    current.load_adapter_state_dict(models[0], current.adapter_state_dict(models[1]))
     torch.testing.assert_close(models[0](x), models[1](x), rtol=0, atol=0)
 
 

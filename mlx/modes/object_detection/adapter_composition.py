@@ -6,6 +6,11 @@ def create_experiment_backend():
     return LibreYOLOExperimentBackend()
 
 
+def create_transfer_backend():
+    from .libreyolo.transfer_backend import LibreYOLOTransferBackend
+    return LibreYOLOTransferBackend()
+
+
 ADAPTER_ACTIONS = frozenset({
     "adapter-verify", "adapter-prepare", "adapter-calibrate", "adapter-experiment",
     "adapter-report", "adapter-slice-predict", "adapter-slice-report",

@@ -28,6 +28,10 @@ def run_transfer_action(config):
     required = {"foundation", "studies", "seeds", "datasets", "settings"}
     if not required <= spec.keys():
         raise MLXUserError(f"Study config missing keys: {sorted(required-spec.keys())}")
+    seeds = spec["seeds"]
+    if (not isinstance(seeds, list) or not seeds or any(type(seed) is not int for seed in seeds)
+            or len(seeds) != len(set(seeds))):
+        raise MLXUserError("Provide a nonempty list of unique integer seeds.")
     if spec["settings"] != {
         "image_size": 640,
         "precision": "float32",

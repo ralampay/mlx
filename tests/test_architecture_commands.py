@@ -126,10 +126,10 @@ def test_cli_parses_s3_dataset_staging_options() -> None:
 
 def test_cli_parses_fine_tuning_model_s3_uri() -> None:
     namespace = build_parser().parse_args(
-        ["--model-s3-uri", "s3://models/yolo9-best.pt"]
+        ["--model-s3-uri", "s3://models/yolox-best.pt"]
     )
 
-    assert namespace.model_s3_uri == "s3://models/yolo9-best.pt"
+    assert namespace.model_s3_uri == "s3://models/yolox-best.pt"
 
 
 def test_mode_descriptors_supply_defaults_and_alias_metadata() -> None:

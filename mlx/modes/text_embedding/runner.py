@@ -153,19 +153,8 @@ def _benchmark_autoencoders(config):
     ).execute()
 
 
-def _select_autoencoder_settings(config):
-    from mlx.modes.text_embedding.experiment_selection import SelectAutoencoderExperimentSettings
-    from mlx.core.commands import emit
-    if not config.get("input_path") or not config.get("output_path"):
-        raise MLXUserError("Settings selection requires --input pilot-directory and --output new-directory.")
-    result = SelectAutoencoderExperimentSettings(config["input_path"], config["output_path"]).execute()
-    emit(_reporter(config), "success", f"Frozen confirmation config: {result['config']}", payload={"event": "retrieval_stage"})
-    return result
-
-
 ACTION_HANDLERS = {
     "embed": _embed, "benchmark": _benchmark,
-    "select-autoencoder-settings": _select_autoencoder_settings,
     "prepare-datasets": _prepare_datasets, "benchmark-autoencoders": _benchmark_autoencoders,
     "ls-metrics": _list_components, "ls-vector-stores": _list_components,
     "ls-embedding-backends": _list_components,

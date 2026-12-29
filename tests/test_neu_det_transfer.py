@@ -1,7 +1,6 @@
 from collections import Counter
 from dataclasses import replace
 import json
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -45,10 +44,10 @@ def test_queue_waits_then_runs_without_overwrite(tmp_path,monkeypatch):
     path.write_text(json.dumps({"output":str(tmp_path)}))
     command = RunQueuedTransferStudy(path,poll_seconds=0)
     calls = []
-    monkeypatch.setattr(command,"_verify",lambda config:None)
+    monkeypatch.setattr(command,"verify_inputs",lambda config:None)
     monkeypatch.setattr(command,"_run",lambda config:calls.append("run"))
     statuses = iter([[{"pid":123}],[]])
-    monkeypatch.setattr("mlx.modes.object_detection.adapter_transfer.active_cuda_jobs",lambda:next(statuses))
+    monkeypatch.setattr(command,"active_jobs",lambda:next(statuses))
     command.execute()
     assert calls == ["run"]
     assert json.loads((tmp_path / "status.json").read_text())["status"] == "queued"
@@ -62,7 +61,7 @@ def test_queue_records_failure(tmp_path,monkeypatch):
     command = RunQueuedTransferStudy(path)
     def fail(config):
         raise MLXUserError("checksum mismatch")
-    monkeypatch.setattr(command,"_verify",fail)
+    monkeypatch.setattr(command,"verify_inputs",fail)
     with pytest.raises(MLXUserError,match="checksum"):
         command.execute()
     assert json.loads((tmp_path / "status.json").read_text())["status"] == "failed"

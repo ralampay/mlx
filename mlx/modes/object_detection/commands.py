@@ -50,7 +50,7 @@ class TrainObjectDetectionModel:
         if not self.request.validate_after_training:
             return training_result
 
-        checkpoint_path = _training_checkpoint_path(training_result)
+        checkpoint_path = training_checkpoint_path(training_result)
         run_dir = (
             checkpoint_path.parent.parent
             if checkpoint_path.parent.name == "weights"
@@ -270,7 +270,7 @@ class RunObjectDetectionStream:
         )
 
 
-def _training_checkpoint_path(result: Any) -> Path:
+def training_checkpoint_path(result: Any) -> Path:
     if isinstance(result, dict):
         candidate = result.get("checkpoint_path") or result.get("model_path")
     else:

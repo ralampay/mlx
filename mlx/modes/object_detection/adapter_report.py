@@ -27,7 +27,8 @@ FIELDS = (
 def _summary(values: list[float]) -> dict:
     average = mean(values)
     deviation = stdev(values) if len(values) > 1 else 0.0
-    critical = {2: 12.706, 3: 4.303, 4: 3.182, 5: 2.776}.get(len(values), 1.96)
+    from scipy.stats import t
+    critical = float(t.ppf(.975, len(values) - 1)) if len(values) > 1 else 0.0
     margin = critical * deviation / math.sqrt(len(values)) if len(values) > 1 else None
     return {
         "n": len(values), "mean": average, "standard_deviation": deviation,

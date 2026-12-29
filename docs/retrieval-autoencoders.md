@@ -18,7 +18,7 @@ python -m mlx --mode text-embedding --action benchmark-autoencoders \
   --output /path/to/results
 ```
 
-Fixed study recipes and machine-specific shell launchers have been removed. Use
+Use
 `--experiment-config /path/to/recipe.json` for caller-owned variants and settings.
 Use a new output directory when changing settings.
 
@@ -30,7 +30,7 @@ Use a new output directory when changing settings.
 
 ```bash
 python -m mlx --mode text-embedding --action prepare-datasets \
-  --dataset-path "$HOME/Desktop/datasets/retrieval" --suite laptop-ae-v1
+  --dataset-path "./datasets/retrieval" --suite laptop-ae-v1
 ```
 
 Directories use `nano-arguana`, `nano-fiqa2018`, `nano-scidocs`, `nano-touche2020`, `nano-quora`,
@@ -39,22 +39,18 @@ Directories use `nano-arguana`, `nano-fiqa2018`, `nano-scidocs`, `nano-touche202
 
 NanoBEIR uses positive query/document pairs without graded scores. Preparation assigns score 1,
 retains all IDs and text, and explicitly maps the source's `train` storage split to evaluation
-qrels. It does not train on those queries or qrels. Empty document strings present in NanoFiQA (27) and NanoSCIDOCS (344) are
-preserved and embedded with the document prompt, not dropped or replaced with invented text.
-This is an explicit experiment loader policy; ordinary BEIR loading remains strict.
+qrels. It does not train on those queries or qrels. The loader preserves empty document strings and embeds them with the
+document prompt. Ordinary BEIR loading remains strict. Each dataset has its own
+ID namespace. Report Nano and full-dataset metrics separately.
 
-The ten collections contain 46,228 documents and 1,022 judged evaluation queries. Additional
-unjudged queries in the existing full datasets remain exported but are excluded from metrics.
-Each dataset has its own ID namespace. Nano results must not be presented as full-BEIR results.
 Sources and methodology: [NanoBEIR collection](https://huggingface.co/collections/zeta-alpha-ai/nanobeir),
 [BEIR](https://github.com/beir-cellar/beir).
 
 ## Protocol and options
 
-The launcher uses original normalized embeddings and `simple` autoencoders with `mse` and
-`mse-similarity` (weight 1), dimensions 128/256, seeds 42–46, hidden width 256, batch size 64,
-50 epochs, learning rate 0.001, and a seeded 80/20 document split. That is 200 training runs.
-The two losses use identical initialization, splits, batch order, and singleton-merging policies
+The default workflow compares normalized embeddings with `simple`
+autoencoders trained using `mse` and `mse-similarity`.
+These losses use identical initialization, splits, batch order, and singleton-merging policies
 for each dataset/dimension/seed. Validation objective selects the checkpoint, never retrieval
 performance. Both corpus and queries are encoded with that checkpoint and L2-normalized.
 There are no relevance-supervised losses or native-truncation controls.
@@ -77,7 +73,7 @@ Important flags:
 | Flag | Experiment default |
 |---|---|
 | `--suite` | `laptop-ae-v1` |
-| `--download-datasets` | Off; launcher enables it |
+| `--download-datasets` | Off |
 | `--autoencoder-model` | `simple` |
 | `--losses` | `mse,mse-similarity` |
 | `--bottleneck-dims` | `128,256` |
@@ -87,25 +83,19 @@ Important flags:
 | `--primary-metric` | `ndcg@10` |
 | `--noninferiority-margin` | `0.01` absolute nDCG units |
 | `--alpha` | `0.05` |
-| `--resume` | Off; launcher enables it |
+| `--resume` | Off |
 
-The initial ablation supports MSE and MSE-similarity, normalized vectors, exact search, and
+The default workflow supports MSE and MSE-similarity, normalized vectors, exact search, and
 nDCG@10 as its primary metric. Training runs sequentially and embedding runs once per dataset.
 
 ## Statistics and outputs
 
-The primary hypothesis is non-inferiority relative to original embeddings: mean delta > -0.01.
-Paired query differences are averaged over queries and seeds **within each dataset**. The ten
-dataset means have equal weight in a one-sided t-test; query and seed repetitions do not increase
-the dataset sample size. Holm correction applies jointly across all loss/dimension comparisons.
-This assumes approximately normal, sufficiently independent dataset-level differences. It is
-conditional on the selected mixed full/Nano suite and its corpus-adapted training protocol.
-
-The secondary family tests MSE-similarity superiority over MSE at each dimension, with its own
-Holm correction. Recall@100, MRR@10, MAP@100, and other requested cutoffs are descriptive.
-Confidence intervals are unadjusted and labeled; conclusions use adjusted p-values. Degenerate
-variance is explicitly inconclusive. A nonsignificant result is not proof of equivalence, nor
-proof of degradation. Small collections cannot guarantee a decisive 0.01-margin result.
+The default workflow tests non-inferiority relative to original embeddings
+using the configured margin. Paired query differences are averaged over queries
+and seeds within each dataset. The dataset means have equal weight in the
+one-sided t-test. Holm correction applies across loss and dimension comparisons.
+Secondary comparisons use a separate correction. Confidence intervals are
+unadjusted. A nonsignificant result does not establish equivalence.
 
 Read `comparison/report.md` and `comparison/statistics.json` for conclusions, `dataset_metrics.csv`
 for paired dataset deltas and seed variability, `seed_metrics.csv` for compressed metrics/timings/vector
@@ -159,9 +149,9 @@ belong in the recipe.
 | `spectral-mse` | Same MLP, spectral normalization on decoder linear layers | MSE |
 | `least-volume` | Spectral MLP | MSE plus calibrated Least Volume |
 | `covariance` | Existing simple MLP | MSE plus calibrated mean squared off-diagonal feature covariance |
-| `ordered` | 512-wide MLP with supported prefixes | MSE through a sampled prefix; deterministic all-prefix validation |
+| `ordered` | MLP with configured prefixes | MSE through a sampled prefix; deterministic all-prefix validation |
 | `pca` | Centered, unwhitened full-SVD PCA | Fit only on training-document rows |
-| `truncate` | First 384/512 original coordinates | No fitting |
+| `truncate` | Leading original coordinates | No fitting |
 
 Sources: [Least Volume, ICLR 2024](https://proceedings.iclr.cc/paper_files/paper/2024/hash/a1d20cc72a21ef971d7e49a90d8fa56f-Abstract-Conference.html),
 [latent redundancy, 2024](https://doi.org/10.1016/j.patrec.2024.01.013), and
@@ -185,36 +175,18 @@ this regularizer does not imply independent features or guaranteed preserved ran
 
 Spectral parametrizations use five power iterations. This is not a claim of an exactly 1-Lipschitz
 GELU decoder. The spectral-MSE control isolates architecture effects from the volume penalty.
-Ordered training samples one prefix uniformly from `{128,256,384,512}` per batch using a separate
-seeded generator; validation averages all four reconstruction losses. Export 384/512 prefixes from
-one checkpoint. All methods normalize final corpus and query vectors before exact cosine search.
+Ordered training samples one configured prefix per batch using a separate
+seeded generator. Validation averages reconstruction losses over all configured
+prefixes. Multiple output widths can share a checkpoint.
 
 ### Pilot and confirmation
 
-The tracked pilot recipe uses NFCorpus, NanoQuora, and NanoFiQA2018, seeds 40/41, dimensions
-384/512, and `rho` values 0.01, 0.1, and 1 for each new penalty. It runs **102 neural fits** and
-**no retrieval evaluations**. Both stages retain hidden width 512, batch size 64, Adam at 0.001,
-50 epochs, CPU, and the same seeded 80/20 corpus partition. Checkpoints use the method's own total
-validation objective; reconstruction MSE is logged separately for selection.
-
-Selection averages reconstruction ratios equally across datasets, dimensions, and seeds, relative
-to spectral MSE for Least Volume and simple MSE for covariance. It chooses one global coefficient
-per penalty; scores within 1e-8 tie in favor of the smaller coefficient. Incomplete/nonfinite pilots
-cannot be selected. Boundary winners do not trigger automatic grid expansion. Preserve the original
-pilot config file and artifacts for selection verification. A second selection needs a new output directory.
-
-The confirmation uses all ten datasets and seeds 42–46. Five fixed-width AE variants each run 100
-fits; ordered AE runs 50: **550 neural fits**. PCA adds **50 fits**, sharing each 512-component fit
-across both dimensions. There are **730 retrieval evaluations**: 600 AE, 100 PCA, 20 truncation,
-and 10 original-vector baselines. Hyperparameters target reconstruction, not retrieval; test queries
-and relevance judgments are excluded from all model training and hyperparameter selection.
-
-Primary analysis tests all eight compressed methods at both widths against original embeddings:
-16 non-inferiority tests, margin 0.01 nDCG@10, Holm-adjusted together at alpha 0.05. A separate
-8-test secondary family compares Least Volume versus spectral MSE, covariance versus MSE, ordered
-versus MSE, and MSE-similarity versus MSE at both dimensions. Query/seed differences are averaged
-within datasets; the sample size is ten datasets, not the number of fits or queries. Other retrieval
-metrics are descriptive. Confidence intervals are unadjusted and degenerate cases inconclusive.
+Provide a schema version 2 JSON config with `phase`, `datasets`, `seeds`,
+`training` and named `variants`. Each variant declares `dimensions` and a model
+and loss or a projection `kind`. Use `evaluation_dimensions` for shared fits.
+A `pilot` evaluates held-out reconstruction only. Supply a separate
+`confirmation` configuration for retrieval, including any `secondary` variant
+pairs. Query and seed differences are averaged within each dataset.
 
 `comparison/report.md` and `statistics.json` contain conclusions. `training_runs.csv` counts shared
 training once and reports checkpoint/PCA bytes separately. `seed_metrics.csv` records evaluation
@@ -236,20 +208,19 @@ MLX_RETRIEVAL_SMOKE_MODEL="$HOME/workspace/ai_models/embedding_models/embeddingg
 
 The smoke test is a tiny integration check, not a scientific experiment.
 
-## Orthogonal tied AE experiment
+## Orthogonal tied projections
 
 The `orthogonal-tied` model encodes with one orthonormal-row matrix and decodes with its
 transpose. Training-only uncentered SVD initializes the model; signed QR restores the
 constraint after every Adam step. The initialized checkpoint can win at epoch zero.
 MSE alone is compared with `mse-cosine` (per-vector cosine error weighted by `1 / input_width`).
 Neither objective requires pairwise training samples. Centered PCA, uncentered SVD, native
-truncation, and original Gemma embeddings are controls. See [architecture](../ARCHITECTURE.md)
+truncation, and original embeddings are controls. See [architecture](../ARCHITECTURE.md)
 for extension contracts and process ownership.
 
 Choose models, controls, dimensions, seeds and training settings in your own recipe.
 The reusable `scripts/experiment-job.py` supervisor can run caller-supplied commands
-with process locking and status records; fixed foreground/background launchers are
-no longer shipped.
+with process locking and status records.
 
 Completed results are in `comparison/report.md`, `statistics.json`, `dataset_metrics.csv`,
 `seed_metrics.csv`, and `training_runs.csv`. Do not edit completed stage files, because

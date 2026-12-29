@@ -167,7 +167,7 @@ for the complete registered action inventory; action availability can depend on
 | `image_recognition_oc` | `ls-models` | `train`, `infer-image`, `benchmark`, `ls-models`; AWS `train-all` and lifecycle actions |
 | `video_anomaly_detection` | `ls-models` | `train`, `benchmark`, `infer-video`, `ls-models`; AWS `train-all`, `status`, `resume` |
 | `segmentation` | `test` | `train`, `benchmark`, `infer-image`, `infer-camera`, `infer-video`, `build-dataset`, `ls-models`, `ls-losses` |
-| `text_embedding` (`text-embedding`, `nlp`) | `embed` | `embed`, `benchmark`, `ls-metrics`, `ls-vector-stores`, `ls-embedding-backends`, `prepare-datasets`, `benchmark-autoencoders`, `select-autoencoder-settings` |
+| `text_embedding` (`text-embedding`, `nlp`) | `embed` | `embed`, `benchmark`, `ls-metrics`, `ls-vector-stores`, `ls-embedding-backends`, `prepare-datasets`, `benchmark-autoencoders` |
 | `time_series` (`time-series`) | `ls-models` | `train`, `synthesize`, `benchmark`, `ls-models` |
 | `autoencoder` | `ls-models` | `train`, `embed`, `ls-models`, `ls-loss-functions` (`ls-losses`) |
 | `saliency_mapping` (`saliency-mapping`) | `test` | `train`, `benchmark`, `infer-image`, `build-dataset`, `ls-models` |
@@ -242,13 +242,13 @@ normalized detection adapters. Select LibreYOLO explicitly with `--provider libr
 
 Ultralytics aliases include `yolo26`, `yolov26`, `draxnet-ave-yolo26`, and
 `draxnet-sknet-yolo26`. The legacy `draxnet-yolo26` alias selects the fixed-average
-variant. First-class LibreYOLO training/listing aliases are `yolo9-t`, `yolo9-s`,
-`yolo9-m`, `yolo9-c`, and `yolo9-s-drax-b5`. The Drax alias matches LibreYOLO's
-documented YOLOv9-S experiment with Drax enabled at B5. LibreYOLO also supports
-`yolox-{n,t,s,m,l,x}`, `yolo9-drax-mobilenet-v3-large-{t,s,m,c}`, and
-`yolox-drax-mobilenet-v3-large-{n,t,s,m,l,x}`; use an explicit size suffix.
-See the [object-detection guide](docs/object_detection/README.md) for training examples
-and pretrained backbone behavior.
+variant.
+
+LibreYOLO supports six YOLOX training aliases — `yolox-n`, `yolox-t`, `yolox-s`,
+`yolox-m`, `yolox-l` and `yolox-x`. **YOLO9 support has ended.** To replace a
+YOLO9 run, choose a YOLOX size and start in a fresh output directory. See
+[Moving from YOLO9 to YOLOX](docs/object_detection/README.md#moving-from-yolo9-to-yolox).
+
 Dataset input may be a local YOLO dataset root, a dataset YAML, or an alias such as
 `coco8` or `coco128`.
 
@@ -256,8 +256,8 @@ Dataset input may be a local YOLO dataset root, a dataset YAML, or an alias such
 # Inspect available models.
 python -m mlx --mode object_detection --action ls-models
 
-# Inspect the first-class LibreYOLO models.
-python -m mlx --mode object_detection --provider libreyolo --action ls-models
+# List LibreYOLO training aliases without constructing models.
+python -m mlx --mode object_detection --provider libreyolo --action ls-models --names-only
 
 # Train an Ultralytics model.
 python -m mlx --mode object_detection --action train \
@@ -268,8 +268,8 @@ python -m mlx --mode object_detection --action train \
 # Train with the LibreYOLO fork.
 python -m mlx --mode object_detection --provider libreyolo --action train \
     --dataset coco8 \
-    --model yolo9-t \
-    --output ./runs/libreyolo
+    --model yolox-t \
+    --output ./runs/libreyolo-yolox
 
 # Convert the selected checkpoint to ONNX.
 python -m mlx --mode object_detection --action convert \

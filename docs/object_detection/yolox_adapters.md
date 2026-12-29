@@ -2,13 +2,10 @@
 
 MLX owns adapter implementations, registration, injection and serialization under
 `mlx.modes.object_detection.feature_adapters`. Detector-specific placement and
-checkpoint reconstruction live at the LibreYOLO integration boundary. LibreYOLO's
-legacy adapter package remains compatibility support. See
+checkpoint reconstruction live at the LibreYOLO integration boundary. See
 [adapter ownership](adapter-ownership.md) and [architecture](../../ARCHITECTURE.md).
 
-Adapter workflows accept explicit checkpoint, dataset and output paths. No action
-selects a machine-specific Desktop path. Reusable commands remain available from
-Python; fixed DAWN priority/paired study recipes and their launchers have been removed.
+Adapter workflows accept explicit checkpoint, dataset and output paths. Use the CLI or call the commands directly from Python.
 
 ## Prepare and verify inputs
 
@@ -74,3 +71,29 @@ Self-contained exported adapter detectors load through `--model-path` without a
 separate foundation. See [adapter ownership](adapter-ownership.md) for Python export
 and loading commands, and [residual fusion](drax-residual-fusion.md) for that adapter's
 configuration and reconstruction contract.
+
+## Queued taxonomy transfer
+
+Run `python -m scripts.experiments.transfer --config plan.json` from the checkout root on a POSIX host with CUDA and `nvidia-smi`. Use `--resume` to continue
+after checking the previous status. Keep the following fields in the JSON plan.
+
+- Provide an existing, dedicated `output` directory, prepared `dataset`, foundation
+  `checkpoint` and `model`. Use stable paths across restarts.
+- Record `checkpoint_sha256`, the manifest's `dataset_selection_sha256` (copied from
+  `selection_sha256`), `dataset_files` mapping relative names to SHA-256 digests,
+  and `sources` from `SnapshotRepositories.execute()`.
+- Supply `methods`, unique integer `seeds`, `epochs`, `image_size`, `device`, `amp`,
+  `lr`, `rank`, `reduction`, `target`, `effective_batch_size`, `head_policy`
+  (`reset-classifiers`) and `train_head` (true). Optional `conditions` entries
+  specify `id`, `method`, `rank` and `alpha` for distinct variants.
+- Optional `required_physical_batch` must divide the effective batch. To reuse
+  compatible baseline runs, pass the receipt from `VerifyTransferBaseline.execute()`
+  as `baseline`. Keep the original artifacts available and read-only.
+- `comparison_method` selects the reference for the training summary, defaulting
+  to the first condition. Cached prediction reports compare all condition pairs.
+  Set `report_gallery` to false to skip image rendering.
+
+For multiple datasets, run `python -m scripts.experiments.transfer_suite --config suite.json`.
+Supply `output` and ordered `studies` entries with `dataset`, `config`
+and `runs`. Place each plan in its own output directory. The suite stops on failure
+and checks completed artifacts before reusing them on explicit resume.

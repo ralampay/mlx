@@ -176,23 +176,6 @@ OPTIONS = (
         'type': float,
         'default': None,
     }),
-    CliOption(('--incremental-adapter',), {
-        'action': argparse.BooleanOptionalAction,
-        'default': False,
-        'dest': 'incremental_adapter',
-        'help': 'Enable IncrementalAdapters for LibreYOLO YOLOX-Drax-MobileNetV3 training.',
-    }),
-    CliOption(('--incremental-adapter-train-only',), {
-        'action': argparse.BooleanOptionalAction,
-        'default': False,
-        'dest': 'incremental_adapter_train_only',
-        'help': 'Freeze the loaded foundation detector and train only its IncrementalAdapters.',
-    }),
-    CliOption(('--incremental-adapter-type',), {
-        'default': None,
-        'dest': 'incremental_adapter_type',
-        'help': 'Select a registered YOLOX-Drax-MobileNetV3 IncrementalAdapter architecture.',
-    }),
     CliOption(('--lr0',), {
         'type': float,
         'default': None,

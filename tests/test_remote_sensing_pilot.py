@@ -7,9 +7,8 @@ from mlx.core.artifacts import sha256_file
 from mlx.core.exceptions import MLXUserError
 from mlx.modes.object_detection.adapter_experiment import AdapterExperimentRequest
 from mlx.modes.object_detection.adapter_transfer import RunQueuedTransferStudy
-from mlx.modes.object_detection.remote_sensing_pilot import (
-    PrepareRemoteAdapterDataset, RunRemoteAdapterPilot,
-)
+from mlx.modes.object_detection.remote_sensing_data import PrepareRemoteAdapterDataset
+from mlx.modes.object_detection.transfer_suite import RunTransferSuite
 
 
 def prepared_source(root):
@@ -82,7 +81,7 @@ def test_pilot_aggregate_retains_dataset_identity(tmp_path):
     output = tmp_path / "rsod"
     (output / "aggregate").mkdir(parents=True)
     (output / "aggregate/transfer-results.json").write_text('[{"method":"lora","mAP50":0.4}]')
-    RunRemoteAdapterPilot._aggregate({"output": str(tmp_path), "interpretation": "pilot",
+    RunTransferSuite._aggregate({"output": str(tmp_path), "interpretation": "pilot",
         "studies": [{"dataset": "rsod", "config": str(output / "plan.json")}]})
     rows = json.loads((tmp_path / "aggregate/results.json").read_text())["runs"]
     assert rows[0]["dataset_id"] == "rsod"
@@ -99,7 +98,7 @@ def test_pilot_stops_on_child_failure_and_requires_explicit_resume(tmp_path):
     config = tmp_path / "pilot.json"
     config.write_text(json.dumps({"output": str(tmp_path), "total_runs": 8,
         "studies": [{"dataset": "rsod", "config": "plan.json", "runs": 8}]}))
-    command = RunRemoteAdapterPilot(config, study_runner=FailedStudy)
+    command = RunTransferSuite(config, study_runner=FailedStudy)
     with pytest.raises(MLXUserError, match="CUDA unavailable"):
         command.execute()
     assert json.loads((tmp_path / "status.json").read_text())["status"] == "failed"

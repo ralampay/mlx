@@ -84,12 +84,7 @@ class LibreYOLOExperimentBackend:
             raise MLXUserError("--height must be a multiple of 32 and at least 32")
 
     def study_metadata(self, request):
-        return {
-            "research_question": (
-                "Can parameter-efficient adapters approach full fine-tuning on a shifted "
-                "YOLOX-L target domain, and does DraxAdapter improve the performance-efficiency tradeoff?"
-            ),
-        }
+        return {}
 
     def resolve_device(self, requested):
         return require_experiment_device(requested)

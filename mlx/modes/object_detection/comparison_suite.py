@@ -7,11 +7,22 @@ import shutil
 import time
 import subprocess
 import re
-from contextlib import contextmanager
+from dataclasses import dataclass
 
 from mlx.core.artifacts import sha256_file, write_json_atomic
 from mlx.core.exceptions import MLXUserError
-from .comparison_experiment import CSPDraxComparisonRequest
+from .queue_lock import queue_lock
+
+
+@dataclass(frozen=True)
+class ComparisonRequest:
+    dataset: Path
+    epochs: int
+    image_size: int
+    batch_size: int
+    learning_rate: float
+    no_aug_epochs: int
+
 
 
 def read_json(path):
@@ -19,20 +30,6 @@ def read_json(path):
         return json.loads(Path(path).read_text())
     except (OSError, ValueError) as exc:
         raise MLXUserError(f'Cannot read comparison JSON {path}: {exc}') from exc
-
-
-@contextmanager
-def suite_lock(root):
-    import fcntl
-    with (root/'suite.lock').open('a') as handle:
-        try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise MLXUserError('Another process owns this experiment queue.') from exc
-        try:
-            yield
-        finally:
-            fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 def balanced_schedule(models, seeds):
@@ -77,7 +74,7 @@ class RunComparisonSuite:
         if action not in ('pilot', 'run'):
             raise MLXUserError(f'Unknown comparison action: {action}')
         self.backend.verify_device()
-        with suite_lock(self.root):
+        with queue_lock(self.root / 'suite.lock'):
             try:
                 return self._pilot(manifest) if action == 'pilot' else self._run(manifest)
             except Exception as exc:
@@ -139,10 +136,12 @@ class RunComparisonSuite:
         return manifest
 
     def _request(self, dataset, batch):
-        return CSPDraxComparisonRequest(dataset=Path(self.config['datasets'][dataset]), output=self.root,
-            source_checkpoint=Path('.'), scratch=True, seeds=tuple(self.config['seeds']),
-            epochs=self.config['epochs'], image_size=self.config['image_size'], batch_size=batch,
-            learning_rate=.001, device='cuda', workers=0, equivalence_margin=.01)
+        return ComparisonRequest(
+            dataset=Path(self.config["datasets"][dataset]), epochs=self.config["epochs"],
+            image_size=self.config["image_size"], batch_size=batch,
+            learning_rate=self.config.get("learning_rate", .001),
+            no_aug_epochs=self.config.get("no_aug_epochs", 15),
+        )
 
     def _condition(self, dataset, model, seed, batch, pilot):
         directory = self.root/('pilot' if pilot else 'runs')/dataset/model/f'seed-{seed}'

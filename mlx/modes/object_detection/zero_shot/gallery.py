@@ -81,6 +81,11 @@ class GenerateTransferGallery:
         root = self.output / "gallery"
         root.mkdir(exist_ok=True)
         entries, highlights = [], []
+        representatives = {}
+        for model in models:
+            representatives.setdefault(model["method"], model["id"])
+        trained = [name for name in representatives if name != "frozen"][:2]
+        panels = ["Ground truth", *list(representatives.values())[:3]]
         for dataset in datasets:
             directory = root / dataset["name"]
             directory.mkdir(exist_ok=True)
@@ -104,29 +109,30 @@ class GenerateTransferGallery:
                                 0,
                             ]
                         )
-                if model["method"] in {"lora", "drax-hybrid"}:
-                    image_counts[model["id"]] = read_json(run / "per-image.json")
+                if model["method"] in trained:
+                    image_counts[(model["method"], model["seed"])] = read_json(run / "per-image.json")
             differences = {}
-            seeds = [m["seed"] for m in models if m["method"] == "lora"]
+            seeds = [s for method, s in image_counts if len(trained) == 2 and method == trained[0]
+                     and (trained[1], s) in image_counts]
             for item in dataset["images"]:
                 key = str(item["id"])
                 pairs = [
                     (
-                        image_counts[f"drax-hybrid/seed-{s}"][key]["f1"],
-                        image_counts[f"lora/seed-{s}"][key]["f1"],
+                        image_counts[trained[0], s][key]["f1"],
+                        image_counts[trained[1], s][key]["f1"],
                     )
                     for s in seeds
                 ]
                 # Undefined empty-frame F1 is not assigned an invented ranking score.
                 differences[key] = (
                     sum(a - b for a, b in pairs) / len(pairs)
-                    if all(a is not None and b is not None for a, b in pairs)
+                    if pairs and all(a is not None and b is not None for a, b in pairs)
                     else None
                 )
             selected = select_highlights(dataset["images"], differences)
             highlights.extend({"dataset": dataset["name"], **r} for r in selected)
             for item in dataset["images"]:
-                self._image_page(directory, item, boxes[item["id"]], names, models)
+                self._image_page(directory, item, boxes[item["id"]], names, models, panels)
                 entries.append(
                     {
                         "dataset": dataset["name"],
@@ -149,8 +155,8 @@ class GenerateTransferGallery:
 <style>body{{font:16px system-ui;margin:2em;background:#15171b;color:#eee}}a{{color:#7cf}}img{{max-width:600px;width:95%}}#items{{display:grid;grid-template-columns:repeat(auto-fit,minmax(400px,1fr))}}input{{padding:12px;width:60%}}</style>
 <h1>Complete zero-shot comparison: {len(entries)} images</h1>
 <p><a href="../aggregate/summary.md">Report</a> · <a href="../aggregate/results.csv">All metrics</a> · <a href="../models/manifest.json">Model snapshots</a></p>
-<p>Panels: ground truth / foundation / LoRA seed 1 / Drax hybrid seed 1. Open an image to select any method and seed, zoom, or download predictions. Solid boxes are detections; crowd GT is labelled CROWD. Threshold 0.25.</p>
-<details><summary>Balanced wins, losses and near-ties (mean-five-seed F1 ranking)</summary><ul>{selected_html}</ul></details>
+<p>Panels: {html.escape(" / ".join(panels))}. Open an image to select any method and seed, zoom, or download predictions. Solid boxes are detections; crowd GT is labelled CROWD. Threshold 0.25.</p>
+<details><summary>Balanced wins, losses and near-ties (mean paired F1 difference)</summary><ul>{selected_html}</ul></details>
 <p><input id="q" placeholder="Search dataset, weather, sequence or filename"><button onclick="offset=Math.max(0,offset-40);render()">Previous</button><button onclick="offset+=40;render()">Next</button><span id="count"></span></p><div id="items"></div>
 <script>const entries={json.dumps(entries).replace('<', chr(92)+'u003c')}; let offset=0;
 function render(){{let filtered=entries.filter(e=>JSON.stringify(e).toLowerCase().includes(q.value.toLowerCase()));if(offset>=filtered.length)offset=0;count.textContent=` ${{offset+1}}–${{Math.min(offset+40,filtered.length)}} / ${{filtered.length}}`;items.innerHTML=filtered.slice(offset,offset+40).map(e=>`<figure><a href="${{e.url}}"><img loading="lazy" src="${{e.panel}}"></a><figcaption>${{e.dataset}} / ${{e.group}} / ${{e.file}}</figcaption></figure>`).join('')}}q.oninput=()=>{{offset=0;render()}};render();</script>"""
@@ -164,10 +170,10 @@ function render(){{let filtered=entries.filter(e=>JSON.stringify(e).toLowerCase(
             image = original.convert("RGB")
             image.thumbnail((1280, 1280))
         image.save(directory / f"{identifier}.jpg", quality=88)
+        labels = panel_labels or ["Ground truth", *(model["id"] for model in models[:3])]
+        boxes.setdefault("Ground truth", [])
         panel = Image.new("RGB", (1280, 800), "#15171b")
-        for n, label in enumerate(
-            panel_labels or ("Ground truth", "frozen", "lora/seed-1", "drax-hybrid/seed-1")
-        ):
+        for n, label in enumerate(labels):
             tile = image.copy()
             tile.thumbnail((640, 360))
             draw = ImageDraw.Draw(tile)
@@ -207,6 +213,7 @@ function render(){{let filtered=entries.filter(e=>JSON.stringify(e).toLowerCase(
 <div class="views"><div><select id="left">{options}</select><canvas id="a"></canvas></div><div><select id="right">{options}</select><canvas id="b"></canvas></div></div>
 <script>const data={data};const image=new Image(); image.src='{identifier}.jpg';
 function draw(canvas,label){{canvas.width=image.width;canvas.height=image.height;let c=canvas.getContext('2d');c.drawImage(image,0,0);let sx=canvas.width/data.width,sy=canvas.height/data.height;c.font='14px sans-serif';c.lineWidth=2;for(let [x,y,w,h,k,s,crowd] of data.boxes[label]){{c.strokeStyle=data.colors[k%6];c.fillStyle=c.strokeStyle;c.setLineDash(crowd?[5,4]:[]);c.strokeRect(x*sx,y*sy,w*sx,h*sy);c.fillText(data.names[k]+' '+s.toFixed(2)+(crowd?' CROWD':''),x*sx,Math.max(14,y*sy-3))}}canvas.style.width=zoom.value+'%'}}
-function render(){{draw(a,left.value);draw(b,right.value)}}left.value='lora/seed-1';right.value='drax-hybrid/seed-1';image.onload=render;left.onchange=right.onchange=zoom.oninput=render;
+const defaults={json.dumps(labels[-2:] if len(labels)>1 else labels*2).replace("<", chr(92)+"u003c")};
+function render(){{draw(a,left.value);draw(b,right.value)}}left.value=defaults[0];right.value=defaults[1];image.onload=render;left.onchange=right.onchange=zoom.oninput=render;
 download.onclick=()=>{{let link=document.createElement('a');link.href=URL.createObjectURL(new Blob([JSON.stringify(data)],{{type:'application/json'}}));link.download='{identifier}-boxes.json';link.click();URL.revokeObjectURL(link.href)}};</script>"""
         (directory / f"{identifier}.html").write_text(page)

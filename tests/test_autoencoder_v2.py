@@ -19,7 +19,6 @@ from mlx.modes.autoencoder.regularization import CovarianceLoss, LeastVolumeLoss
 from mlx.modes.autoencoder.requests import AutoencoderTrainRequest
 from mlx.modes.text_embedding.compression_controls import FitPcaVectors, PcaVectors, TruncateVectors
 from mlx.modes.text_embedding.experiment_config import load_experiment_config
-from mlx.modes.text_embedding.experiment_templates import pilot_config, confirmation_config
 
 
 def model_config():
@@ -138,7 +137,15 @@ def test_duplicate_variants_are_rejected(tmp_path):
 
 
 def tiny_config(phase):
-    data = pilot_config() if phase == 'pilot' else confirmation_config({'mse-least-volume': .1, 'mse-covariance': .1})
+    data = {"schema_version": 2, "phase": phase, "variants": [
+        {"name": "base", "model": "simple"},
+        {"name": "ordered", "model": "ordered-simple", "model_config": {}, "evaluation_dimensions": [2, 3]},
+    ], "secondary": [["ordered", "base"]]}
+    if phase == "confirmation":
+        data["variants"].extend([
+            {"name": "pca", "kind": "pca", "evaluation_dimensions": [2, 3]},
+            {"name": "truncate", "kind": "truncate"},
+        ])
     data.update(datasets=['one', 'two'], seeds=[42, 43], training={
         'hidden_dim': 4, 'epochs': 1, 'batch_size': 4, 'lr': .001, 'val_ratio': .2, 'device': 'cpu'})
     for v in data['variants']:
@@ -188,15 +195,15 @@ def tiny_experiment(tmp_path, phase):
 def test_configured_end_to_end_counts_resume_and_reports(tmp_path):
     command, request, calls = tiny_experiment(tmp_path, 'confirmation')
     dry = command(replace(request, dry_run=True)).execute()
-    assert dry['training_runs'] == 44 and not Path(request.output_path).exists() and not calls
+    assert dry['training_runs'] == 12 and not Path(request.output_path).exists() and not calls
     result = command().execute()
-    assert result['training_runs'] == 44 and len(calls) == 26
+    assert result['training_runs'] == 12 and len(calls) == 26
     root = Path(request.output_path)
     report = json.loads((root / 'comparison/statistics.json').read_text())
-    assert len(report['primary']) == 16 and len(report['secondary']) == 8
+    assert len(report['primary']) == 8 and len(report['secondary']) == 2
     with (root / 'comparison/training_runs.csv').open() as f:
         runs = list(csv.DictReader(f))
-    assert len(runs) == 48  # 44 neural runs + 4 PCA fits, ordered training counted once.
+    assert len(runs) == 16  # 12 neural runs + 4 PCA fits, ordered training counted once.
     command().execute()
     assert len(calls) == 26
     changed = root / 'one/runs/ordered-3/seed-42/training/autoencoder_manifest.json'
@@ -205,26 +212,15 @@ def test_configured_end_to_end_counts_resume_and_reports(tmp_path):
         command().execute()
 
 
-def test_pilot_selection_without_retrieval_and_tamper_detection(tmp_path):
-    from mlx.modes.text_embedding.experiment_selection import SelectAutoencoderExperimentSettings
+def test_pilot_skips_retrieval(tmp_path):
     command, request, calls = tiny_experiment(tmp_path, 'pilot')
     result = command().execute()
     root = Path(request.output_path)
     assert result['retrieval_evaluations'] == 0
     assert not list(root.rglob('query_metrics.csv'))
-    output = tmp_path / 'selected'
-    selection = SelectAutoencoderExperimentSettings(root, output).execute()
-    frozen = load_experiment_config(selection['config'])
-    assert frozen.counts()['training_runs'] == 550
-    assert set(selection['selected']) == {'mse-least-volume', 'mse-covariance'}
-    (root / 'pilot/results.json').write_text('{}')
-    with pytest.raises(MLXUserError):
-        SelectAutoencoderExperimentSettings(root, tmp_path / 'bad').execute()
 
 
 def test_imported_source_is_verified_and_never_embedded_again(tmp_path):
-    from mlx.modes.text_embedding.experiment_artifacts import file_hashes
-    from mlx.core.artifacts import write_json_atomic
     command, request, calls = tiny_experiment(tmp_path, 'confirmation')
     command().execute()
     count = len(calls)
@@ -239,27 +235,6 @@ def test_imported_source_is_verified_and_never_embedded_again(tmp_path):
         command(imported).execute()
 
 
-def test_selection_missing_cells_and_tie_rule(tmp_path):
-    from mlx.modes.text_embedding.experiment_artifacts import file_hashes
-    from mlx.modes.text_embedding.experiment_selection import SelectAutoencoderExperimentSettings
-    from mlx.core.artifacts import write_json_atomic
-    command, request, calls = tiny_experiment(tmp_path, 'pilot')
-    command().execute()
-    root = Path(request.output_path)
-    results = json.loads((root / 'pilot/results.json').read_text())
-    for cell in results['cells']:
-        cell['reconstruction'] = 1.0
-    write_json_atomic(root / 'pilot/results.json', results)
-    write_json_atomic(root / 'pilot/stage.json', {'hashes': file_hashes(root / 'pilot')})
-    output = SelectAutoencoderExperimentSettings(root, tmp_path / 'tie').execute()
-    assert output['selected'] == {'mse-least-volume': .01, 'mse-covariance': .01}
-    results['cells'].pop()
-    write_json_atomic(root / 'pilot/results.json', results)
-    write_json_atomic(root / 'pilot/stage.json', {'hashes': file_hashes(root / 'pilot')})
-    with pytest.raises(MLXUserError, match='missing'):
-        SelectAutoencoderExperimentSettings(root, tmp_path / 'missing').execute()
-
-
 def test_cli_variant_conflicts_and_runtime_overrides(tmp_path):
     from mlx.cli import build_parser, _build_config
     from mlx.cli_config import explicit_option_destinations
@@ -271,10 +246,10 @@ def test_cli_variant_conflicts_and_runtime_overrides(tmp_path):
     config['_explicit_options'] = explicit_option_destinations(parser, args)
     with pytest.raises(MLXUserError, match='conflicts'):
         run_text_embedding(config)
-    path = tmp_path / 'config.json'; path.write_text(json.dumps(pilot_config()))
+    path = tmp_path / 'config.json'; path.write_text(json.dumps(tiny_config('pilot')))
     request = AutoencoderRetrievalRequest(epochs=2, extras={'explicit_options': ['epochs']})
     resolved = load_experiment_config(path).resolve_request(request)
-    assert resolved.epochs == 2 and resolved.hidden_dim == 512 and resolved.seeds == (40, 41)
+    assert resolved.epochs == 2 and resolved.hidden_dim == 4 and resolved.seeds == (42, 43)
 
 
 def test_real_gguf_configured_smoke(tmp_path):
@@ -325,6 +300,6 @@ def test_spectral_control_and_volume_match_initialization_and_batch_order(tmp_pa
     {'dimensions': [[2]]}, {'model': 42}, {'kind': 'pca', 'model': 'simple'},
 ])
 def test_malformed_variants_are_user_errors(tmp_path, update):
-    config = pilot_config(); config['variants'][0].update(update)
+    config = tiny_config('pilot'); config['variants'][0].update(update)
     path = tmp_path / 'bad.json'; path.write_text(json.dumps(config))
     with pytest.raises(MLXUserError): load_experiment_config(path)
